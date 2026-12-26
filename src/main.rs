@@ -259,9 +259,9 @@ impl App {
         self.st.coarse.unwrap_or(!self.octants)
     }
 
-    /// Words that nobody could time are read from the list.
+    /// Words without times are read from the list; they come on stage once the ear has timed them.
     pub fn on_stage(&self) -> bool {
-        self.view == View::Playing && !self.st.list_lyrics && !(self.lyrics.untimed() && self.lyrics.guess)
+        self.view == View::Playing && !self.st.list_lyrics && !self.lyrics.untimed()
     }
 
     /// Band levels at this second of the song, if that part was heard already.
@@ -378,6 +378,9 @@ impl App {
         } else if let Some((_, id)) = self.upcoming.clone().filter(|u| u.0 == key) {
             // If it failed it is tried again when its turn comes.
             if let Ok((song, input)) = r {
+                if let Some(t) = self.q.iter().map(|i| &i.t).find(|t| t.id == id) {
+                    self.lyrics_ahead(t.clone(), song.clone());
+                }
                 self.songs.insert(id, song);
                 self.player.next(Some((key, input)));
             }
@@ -410,20 +413,37 @@ impl App {
         });
     }
 
+    /// Have the words of the next song ready, timed by ear if need be, before it starts.
+    fn lyrics_ahead(&self, t: Track, song: Song) {
+        let dir = self.dir.join("sozler");
+        std::thread::spawn(move || {
+            let mut l = Lyrics::default();
+            lyrics::fetch(&t, &dir, |found| l = found);
+            if l.unheard()
+                && let Ok(ear) = sound::listen(&song, true, |_, _| true)
+            {
+                lyrics::keep(&t, &dir, &l.by_ear(&ear));
+            }
+        });
+    }
+
     /// Find out when untimed words are sung by listening to the song.
     fn time_lyrics(&mut self) {
         let Some(t) = self.current().cloned() else { return };
-        let Some(song) = self.songs.get(&t.id).cloned().filter(|_| self.lyrics.untimed() && self.lyrics.done && !self.lyrics.guess && !self.timing) else { return };
+        let Some(song) = self.songs.get(&t.id).cloned().filter(|_| self.lyrics.unheard() && !self.timing) else { return };
         self.timing = true;
         let (l, dir) = (self.lyrics.clone(), self.dir.join("sozler"));
         let heard = self.heard.clone();
         self.bg(move || {
             let ear = sound::listen(&song, true, |_, _| Arc::strong_count(&heard) > 1);
-            let times = ear.as_ref().ok().and_then(|e| e.align(&l.stanzas()));
-            let l = times.map_or(Lyrics { guess: true, ..l.clone() }, |times| l.timed(&times));
-            if ear.is_ok() {
-                lyrics::keep(&t, &dir, &l);
-            }
+            let l = match ear {
+                Ok(ear) => {
+                    let l = l.by_ear(&ear);
+                    lyrics::keep(&t, &dir, &l);
+                    l
+                }
+                Err(_) => Lyrics { guess: true, loans: vec![], ..l },
+            };
             let cues = stage::cues(&l);
             Msg::Lyrics(t.id, l, cues)
         });
@@ -964,7 +984,7 @@ impl App {
             Msg::Lyrics(id, l, cues) => {
                 if self.current().is_some_and(|t| t.id == id) {
                     (self.lyrics, self.cues) = (l, cues);
-                    self.timing &= self.lyrics.untimed() && !self.lyrics.guess;
+                    self.timing &= self.lyrics.unheard();
                     self.time_lyrics();
                 }
             }

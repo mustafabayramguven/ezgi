@@ -3,6 +3,7 @@
 //! YouTube Music's own timed lines belong to the very recording that is playing, so they are
 //! the clock. lrclib knows single words but often for another cut of the song, up to a second
 //! off; its words are lined up with YouTube's lines. What neither knows is spread by syllable.
+use crate::ear::Ear;
 use crate::net::{self, all, call_as, clean_title};
 use crate::state::Track;
 use anyhow::Result;
@@ -32,6 +33,10 @@ pub struct Lyrics {
     /// words: that was tried and did not work.
     #[serde(default)]
     pub guess: bool,
+    /// Nobody wrote the words down for this singer: those of others who sing a song of this
+    /// name. To be shown only once the sound has proved them right.
+    #[serde(skip)]
+    pub loans: Vec<Lyrics>,
 }
 
 impl Lyrics {
@@ -40,16 +45,42 @@ impl Lyrics {
         self.lines.first().is_some_and(|l| l.at < 0.0)
     }
 
+    /// Only the words, with an empty line where the song paused.
+    fn without_times(self) -> Lyrics {
+        let mut lines: Vec<Line> = vec![];
+        let mut last = f64::MAX;
+        for l in self.lines {
+            if l.at >= 0.0 && l.at - last > 8.0 {
+                lines.push(Line { at: -1.0, ..Default::default() });
+            }
+            last = if l.at >= 0.0 { l.at } else { f64::MAX };
+            lines.push(Line { at: -1.0, text: l.text, ..Default::default() });
+        }
+        Lyrics { lines, guess: false, ..self }
+    }
+
     /// Lines for `Ear::align`: None where a new stanza starts.
     pub fn stanzas(&self) -> Vec<Option<&str>> {
         self.lines.iter().map(|l| Some(l.text.trim()).filter(|t| !t.is_empty())).collect()
+    }
+
+    /// The sound still has to say when, or even whether, these words are sung.
+    pub fn unheard(&self) -> bool {
+        self.untimed() && !self.guess || !self.loans.is_empty()
+    }
+
+    /// Times found by listening; the words of other singers only if they are really sung here.
+    pub fn by_ear(self, ear: &Ear) -> Lyrics {
+        let own = Some(&self).filter(|l| !l.lines.is_empty());
+        let fit = own.into_iter().chain(&self.loans).find_map(|l| Some(l.timed(&ear.align(&l.stanzas())?)));
+        fit.unwrap_or(Lyrics { guess: true, loans: vec![], ..self })
     }
 
     /// The same words with the times found for them.
     pub fn timed(&self, times: &[(f64, f64)]) -> Lyrics {
         let words = self.lines.iter().filter(|l| !l.text.trim().is_empty());
         let lines = words.zip(times).map(|(l, t)| Line { at: t.0, end: Some(t.1), text: l.text.clone(), words: vec![] }).collect();
-        finish(Lyrics { lines, lang: self.lang.clone(), done: self.done, guess: true }, &[])
+        finish(Lyrics { lines, lang: self.lang.clone(), done: self.done, guess: true, ..Default::default() }, &[])
     }
 }
 
@@ -64,7 +95,38 @@ pub fn fetch(t: &Track, dir: &Path, mut show: impl FnMut(Lyrics)) {
     if let Some(l) = known {
         return show(l);
     }
-    let ours = if file.is_some() { youtube(&t.id) } else { Ok(vec![]) };
+    let mut best = find(t, &mut show);
+    // A video, or a rare release: the words are often filed under another recording.
+    if best.lines.is_empty() || best.untimed() {
+        match same_song(t) {
+            Ok(others) => {
+                for o in others.iter().take(3) {
+                    let mut l = find(o, &mut |_| ());
+                    // Its times are of use only if it is the same cut.
+                    if o.secs.abs_diff(t.secs) > 1 {
+                        l = l.without_times();
+                    }
+                    if !l.lines.is_empty() && (best.lines.is_empty() || !l.untimed()) {
+                        best = Lyrics { done: best.done, ..l };
+                    }
+                    if !best.lines.is_empty() && !best.untimed() {
+                        break;
+                    }
+                }
+            }
+            Err(_) => best.done &= !best.lines.is_empty(),
+        }
+        if best.lines.is_empty() {
+            best.loans = loans(t);
+        }
+    }
+    keep(t, dir, &best);
+    show(best);
+}
+
+/// What the sources have for exactly this recording.
+fn find(t: &Track, show: &mut impl FnMut(Lyrics)) -> Lyrics {
+    let ours = if net::is_video_id(&t.id) { youtube(&t.id) } else { Ok(vec![]) };
     let plain = |lines: &[Line]| Lyrics { lines: lines.to_vec(), ..Default::default() };
     let timed = ours.as_ref().is_ok_and(|l| l.first().is_some_and(|l| l.at >= 0.0));
     if let Ok(lines) = &ours
@@ -83,8 +145,34 @@ pub fn fetch(t: &Track, dir: &Path, mut show: impl FnMut(Lyrics)) {
         _ => other,
     };
     best.done = ours.is_ok() && hits.is_some();
-    keep(t, dir, &best);
-    show(best);
+    best
+}
+
+/// Other recordings of the song on YouTube Music, the likeliest first.
+fn same_song(t: &Track) -> Result<Vec<Track>> {
+    let title = clean_title(&t.title);
+    let mut found = net::search(&format!("{title} {}", t.lead))?;
+    if title.contains(['-', '–', '|']) {
+        // The title of a video names the artist; its channel would only confuse the search.
+        found.extend(net::search(&title)?);
+    }
+    Ok(likely(t, found))
+}
+
+/// Those whose title and artist are both named by this track, most words first.
+fn likely(t: &Track, found: Vec<Track>) -> Vec<Track> {
+    let words = |s: &str| -> Vec<String> { s.split(|c: char| !c.is_alphanumeric()).map(key).filter(|w| !w.is_empty()).collect() };
+    let (title, all) = (words(&t.title), words(&format!("{} {}", t.title, t.artist)));
+    let mut out: Vec<(usize, Track)> = vec![];
+    for o in found {
+        let (name, by) = (words(&clean_title(&o.title)), words(&o.lead));
+        let fits = !name.is_empty() && name.iter().all(|w| title.contains(w)) && by.iter().all(|w| all.contains(w));
+        if fits && o.id != t.id && out.iter().all(|p| p.1.id != o.id) {
+            out.push((name.len(), o));
+        }
+    }
+    out.sort_by_key(|o| std::cmp::Reverse(o.0));
+    out.into_iter().map(|o| o.1).collect()
 }
 
 /// Remember finished lyrics, so that the next time they are there at once.
@@ -141,19 +229,54 @@ fn untimed(text: &str) -> Vec<Line> {
     out
 }
 
+/// Folk songs and covers: what other singers sing under the same name, five at most.
+fn loans(t: &Track) -> Vec<Lyrics> {
+    let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).map(key).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    // "Artist - Title" on videos.
+    let title = clean_title(&t.title);
+    let title = title.split(['|', '–']).next().unwrap_or("").split(" - ").last().unwrap_or("").trim();
+    let name = words(title);
+    // A single word names many songs that have nothing in common.
+    if !name.contains(' ') {
+        return vec![];
+    }
+    let hits = (0..3).find_map(|_| ask(title, "", t.secs as f64).ok()).unwrap_or_default();
+    let mut out: Vec<Lyrics> = vec![];
+    for h in hits.iter().filter(|h| h["trackName"].as_str().is_some_and(|n| words(&clean_title(n)) == name)) {
+        let lines = match (h["syncedLyrics"].as_str(), h["plainLyrics"].as_str()) {
+            (Some(s), _) => parse_lrc(s),
+            (_, p) => untimed(p.unwrap_or("")),
+        };
+        let l = Lyrics { lines, done: true, ..Default::default() }.without_times();
+        let all = |l: &Lyrics| words(&l.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" "));
+        if !l.lines.is_empty() && out.iter().all(|o| all(o) != all(&l)) {
+            out.push(l);
+        }
+        if out.len() == 5 {
+            break;
+        }
+    }
+    out
+}
+
 fn lrclib(t: &Track) -> Result<Vec<Value>> {
+    ask(&clean_title(&t.title), &t.lead, t.secs as f64)
+}
+
+/// Songs on lrclib, the closest length first. Any singer if `artist` is empty.
+fn ask(title: &str, artist: &str, secs: f64) -> Result<Vec<Value>> {
     let v: Value = net::HTTP
         .get("https://lrclib.net/api/search")
         .config()
         .timeout_global(Some(Duration::from_secs(12)))
         .build()
-        .query("track_name", clean_title(&t.title))
-        .query("artist_name", &t.lead)
+        .query("track_name", title)
+        .query("artist_name", artist)
         .header("User-Agent", "ezgi")
         .call()?
         .body_mut()
         .read_json()?;
-    let off = |r: &Value| (r["duration"].as_f64().unwrap_or(0.0) - t.secs as f64).abs();
+    let off = |r: &Value| (r["duration"].as_f64().unwrap_or(0.0) - secs).abs();
     let mut hits = match v {
         Value::Array(a) => a,
         _ => vec![],
@@ -412,6 +535,73 @@ mod tests {
     }
     fn heard(v: &[(f64, &str)]) -> Vec<(f64, String)> {
         v.iter().map(|(a, w)| (*a, key(w))).collect()
+    }
+
+    #[test]
+    fn a_video_leads_to_the_song_it_shows() {
+        let track = |id: &str, title: &str, by: &str| Track { id: id.into(), title: title.into(), artist: by.into(), lead: by.into(), album: String::new(), secs: 167, art: String::new() };
+        let video = track("v", "Kıraç - Kibar Gelin  I Gölgeler", "Manay Tv");
+        let found = vec![track("a", "Gölgeler", "Kıraç"), track("b", "Kibar Gelin (Canlı)", "Kıraç"), track("c", "Kibar Gelin", "Başkası"), track("d", "Kibar Gelinim", "Kıraç"), track("v", "Kibar Gelin", "Kıraç")];
+        assert_eq!(likely(&video, found).iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+    }
+
+    /// Words of other singers against the known times of the same song, and what the ear makes of
+    /// songs without times: TRACKS=tracks.json cargo test by_ear -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn by_ear() {
+        let tracks: Vec<Track> = serde_json::from_slice(&std::fs::read(std::env::var("TRACKS").unwrap()).unwrap()).unwrap();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| {
+                    while let Some(t) = tracks.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        let mut real = Lyrics::default();
+                        fetch(t, Path::new("/nonexistent"), |l| real = l);
+                        let known = !real.lines.is_empty() && !real.untimed();
+                        let l = if known { Lyrics { loans: loans(t), ..Default::default() } } else { real.clone() };
+                        let name = format!("{} - {}", t.lead, t.title);
+                        if !l.unheard() {
+                            println!("{name}: nothing to try");
+                            continue;
+                        }
+                        let from = std::time::Instant::now();
+                        let ear = match crate::sound::Song::open(&t.id).and_then(|s| crate::sound::listen(&s, true, |_, _| true)) {
+                            Ok(e) => e,
+                            Err(e) => { println!("{name}: {e}"); continue }
+                        };
+                        let (own, tried, heard) = (l.lines.len(), l.loans.len(), from.elapsed());
+                        let found = l.by_ear(&ear);
+                        let timed = !found.lines.is_empty() && !found.untimed();
+                        // Each line against the nearest line of the same words.
+                        let mut off: Vec<f64> = found.lines.iter().filter_map(|f| real.lines.iter().filter(|r| known && key(&r.text) == key(&f.text)).map(|r| (r.at - f.at).abs()).min_by(f64::total_cmp)).collect();
+                        off.sort_by(f64::total_cmp);
+                        println!("{name}: own {own}, others {tried}, timed {timed} ({} lines), same {} off median {:.2} 90% {:.2}, heard {heard:.1?} all {:.1?}", found.lines.len(), off.len(), off.get(off.len() / 2).unwrap_or(&-1.0), off.get(off.len() * 9 / 10).unwrap_or(&-1.0), from.elapsed());
+                    }
+                });
+            }
+        });
+    }
+
+    /// How many songs get lyrics: TRACKS=tracks.json cargo test coverage -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn coverage() {
+        let tracks: Vec<Track> = serde_json::from_slice(&std::fs::read(std::env::var("TRACKS").unwrap()).unwrap()).unwrap();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(|| {
+                    while let Some(t) = tracks.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        let first = find(t, &mut |_| ());
+                        let mut last = Lyrics::default();
+                        fetch(t, Path::new("/nonexistent"), |l| last = l);
+                        let kind = |l: &Lyrics| if l.lines.is_empty() { "none" } else if l.untimed() { "untimed" } else { "timed" };
+                        println!("{} {} -> {} | {} - {}", t.id, kind(&first), kind(&last), t.lead, t.title);
+                    }
+                });
+            }
+        });
     }
 
     #[test]

@@ -316,7 +316,7 @@ enum Style {
 }
 
 /// Upper case the way the song's language does it: i is İ in Turkish, I elsewhere.
-fn upper(s: &str, turkish: bool) -> String {
+pub fn upper(s: &str, turkish: bool) -> String {
     let s = s.replace(['’', '‘', '`'], "'");
     if turkish { s.replace('i', "İ").to_uppercase() } else { s.to_uppercase() }
 }
@@ -830,7 +830,7 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Look { back: [[150.0, 30.0, 60.0], [70.0, 30.0, 120.0], [30.0, 50.0, 130.0], [120.0, 40.0, 90.0]], accent: [255.0, 110.0, 130.0], second: PAPER }
+        Look { back: [[150.0, 30.0, 60.0], [70.0, 30.0, 120.0], [30.0, 50.0, 130.0], [120.0, 40.0, 90.0]], accent: [255.0, 190.0, 120.0], second: PAPER }
     }
 }
 
@@ -1177,6 +1177,21 @@ pub fn fit(cell: &mut Cell, dots: &[Rgb; 8], coarse: bool, g: f32) {
     cell.set_char(sign).set_fg(color(mean(true), 2.0)).set_bg(color(mean(false), 2.0));
 }
 
+/// The colours of everything around the page, taken from the cover like the page's own.
+#[derive(Clone, Copy)]
+pub struct Inks {
+    /// What strips are made of and what is written on them.
+    pub strip: Color,
+    pub other: Color,
+    pub ink: Color,
+    /// Dark, with a breath of the strip's colour.
+    pub ground: Color,
+    /// A strip the voice has not reached.
+    pub empty: Color,
+    pub paper: Color,
+    pub dim: Color,
+}
+
 /// Everything about the page that lasts longer than one picture.
 #[derive(Default)]
 pub struct Stage {
@@ -1199,9 +1214,83 @@ pub struct Stage {
     size: (usize, usize),
     /// Ink and paper while the page is all one colour: room for small print.
     pub print: Option<(Color, Color)>,
+    /// Letters of headlines.
+    type_: HashMap<char, (Arc<Letter>, f32)>,
 }
 
 impl Stage {
+    /// Take the colours from this cover.
+    pub fn tint(&mut self, cover: Option<&RgbImage>, art: &str) {
+        if self.art != art
+            && let Some(img) = cover
+        {
+            self.old = std::mem::replace(&mut self.look, Look::new(img));
+            self.art = art.into();
+            self.turned = self.clock;
+        }
+    }
+
+    pub fn inks(&self) -> Inks {
+        let a = self.look.accent;
+        let ground = a.map(|v| v * 0.09);
+        let c = |c: Rgb| color(c, 2.0);
+        Inks { strip: c(a), other: c(self.look.second), ink: c(a.map(|v| v * 0.1)), ground: c(ground), empty: c(a.map(|v| v * 0.24)), paper: c(PAPER), dim: c(blend(ground, PAPER, 0.52)) }
+    }
+
+    /// A headline in the letters of the lyrics, from the left edge of `r` and as high as it.
+    /// False if it would be too small to read or needs letters the poster font lacks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn headline(&mut self, buf: &mut Buffer, r: Rect, text: &str, fg: Color, ground: Color, hollow: bool, cursor: bool, coarse: bool) -> bool {
+        let r = r.intersection(buf.area);
+        let rgb = |c: Color| if let Color::Rgb(r, g, b) = c { [r, g, b].map(f32::from) } else { WHITE };
+        let (mut x, mut last) = (0.0, None);
+        let mut letters = vec![];
+        for c in text.chars() {
+            if c.is_whitespace() {
+                (x, last) = (x + SPACE * CAP, None);
+                continue;
+            }
+            if POSTER.glyph_id(c).0 == 0 {
+                return false;
+            }
+            let (l, wide) = self.type_.entry(c).or_insert_with(|| {
+                let (l, wide) = Letter::new(c, &POSTER);
+                (Arc::new(l), wide)
+            });
+            if let Some(p) = last.replace(c) {
+                x += POSTER.as_scaled(CAP * 1.2).kern(POSTER.glyph_id(p), POSTER.glyph_id(c));
+            }
+            letters.push((l.clone(), x / CAP));
+            x += *wide;
+        }
+        let (w, h) = (r.width as usize * 2, r.height as usize * 4);
+        // Small letters need a dot more between them.
+        let wide = x / CAP + if cursor { 0.3 } else { 0.0 };
+        let cap = (h as f32 / (1.0 + ABOVE + BELOW)).min((w as f32 - letters.len() as f32) / wide.max(0.1)).floor();
+        if cap < if coarse { 14.0 } else { 9.0 } {
+            return false;
+        }
+        let mut c = Canvas { w, h, back: vec![rgb(ground); w * h / 8], px: vec![[0.0; 3]; w * h], used: vec![false; w * h / 8], coarse, ..Canvas::default() };
+        let top = ((h as f32 - cap * (1.0 + ABOVE + BELOW)) / 2.0).round();
+        let page = (w, h);
+        let mut at = 0.0;
+        for (i, (l, x)) in letters.iter().enumerate() {
+            at = (x * cap).round() + i as f32;
+            // Whole dots only: soft edges would drown letters this small.
+            l.each((at, top), cap / CAP, (0.0, f32::MAX), page, |x, y, _, _, ink| {
+                if ink > 0.5 {
+                    c.mix(x as i32, y as i32, rgb(fg), if hollow { 0.4 } else { 1.0 });
+                }
+            });
+            at += l.w as f32 * cap / CAP;
+        }
+        if cursor {
+            c.fill((at + 1.0, top + cap * ABOVE), (at + 1.0 + (cap * 0.14).max(2.0), top + cap * (1.0 + ABOVE)), rgb(fg), 1.0);
+        }
+        c.show(buf, r, coarse);
+        true
+    }
+
     /// Middle and radius of the record.
     fn record(&self) -> (f32, f32, f32) {
         let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
@@ -1218,13 +1307,7 @@ impl Stage {
         self.last = t;
         self.clock += dt;
         self.sound.hear(db.unwrap_or([-120.0; BANDS]), dt as f32);
-        if self.art != art
-            && let Some(img) = cover
-        {
-            self.old = std::mem::replace(&mut self.look, Look::new(img));
-            self.art = art.into();
-            self.turned = self.clock;
-        }
+        self.tint(cover, art);
         if (self.canvas.w, self.canvas.h) != (w, h) {
             self.canvas = Canvas { w, h, back: vec![[0.0; 3]; w * h / 8], px: vec![[0.0; 3]; w * h], used: vec![false; w * h / 8], ..Canvas::default() };
             self.clouds = vec![[0.0; 3]; w * h / 8];
