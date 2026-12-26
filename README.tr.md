@@ -7,10 +7,10 @@ Terminalde YouTube Music, hareketli şarkı sözleriyle.
 ![Sahnede şarkı sözleri](resim/sahne.gif)
 
 - **Senin YouTube Music'in.** Ana sayfa kendi sayfan: yeniden dinle, hızlı seçimler, mix'ler, listeler, albümler, sanatçılar, beğeniler ve radyo. Hesap açmadan da çalışır.
-- **Önce sözler.** Kelimeler pencereyi doldurur ve söylendikleri anda parlar. Anlamları da görünür: ateş yanar, kar yağar, kırılan kalp kırılır. Kimse söylemezken kapak, sesin ortasında plak gibi döner.
+- **Önce sözler.** Kelimeler pencereyi bir afiş gibi doldurur: önce içi boştur, söylendikçe dolar; sesi izleyen şeritlerin ya da kapağın bir rengine bürünen sayfanın üstünde durur. Anlamları da görünür: ateş yanar, kar yağar, yanlarına bir kalp, bir ay ya da kâğıttan bir uçak çizilir. Kimse söylemezken kapak, sesin ortasında plak gibi döner.
 - **Her şarkı.** Bir şarkının sözlerini kimse zamanlamamışsa ezgi şarkıyı dinler ve hangi satırın ne zaman söylendiğini kendisi bulur.
 - **Tek dosya.** mpv, yt-dlp, Python ya da yazı tipi kurmak gerekmez. PipeWire ya da PulseAudio olan her Linux masaüstünde çalışan tek bir programdır.
-- **Hafif.** Sayfa dururken neredeyse hiç, sahne tam hareketteyken tek çekirdeğin yüzde birkaçı.
+- **Hafif.** Sayfa dururken neredeyse hiç, sahne tam hareketteyken tek çekirdeğin onda biri kadar.
 
 | Ana sayfa | Liste olarak sözler |
 |---|---|

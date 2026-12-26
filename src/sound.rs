@@ -54,14 +54,19 @@ impl Song {
         let (list, secs) = net::stream(id)?;
         let n = list.len();
         let song = Arc::new(Remote { parts: list, secs, got: Mutex::new(Got { data: vec![None; n], busy: vec![false; n], want: 0, error: None }), news: Condvar::new() });
-        // The first part gets the whole line, then three are fetched at a time.
+        // The first part gets the whole line for a moment, then three are fetched at a time.
         let weak = Arc::downgrade(&song);
         std::thread::spawn(move || {
-            if fetch(weak.clone(), 1) {
-                for _ in 0..3 {
-                    let weak = weak.clone();
-                    std::thread::spawn(move || fetch(weak, usize::MAX));
+            let one = weak.clone();
+            let first = std::thread::spawn(move || fetch(one, 1));
+            for _ in 0..8 {
+                if !first.is_finished() {
+                    std::thread::sleep(Duration::from_millis(100));
                 }
+            }
+            for _ in 0..3 {
+                let weak = weak.clone();
+                std::thread::spawn(move || fetch(weak, usize::MAX));
             }
         });
         Ok(Song::Remote(song))
@@ -69,40 +74,39 @@ impl Song {
 }
 
 /// Fetches missing parts, `most` at the most, until none is left or nobody holds the song any
-/// more. False if something went wrong.
-fn fetch(song: Weak<Remote>, most: usize) -> bool {
+/// more, or something went wrong.
+fn fetch(song: Weak<Remote>, most: usize) {
     for _ in 0..most {
-        let Some(s) = song.upgrade() else { return true };
+        let Some(s) = song.upgrade() else { return };
         let (i, url) = {
             let mut g = s.got.lock().unwrap();
+            if g.error.is_some() {
+                return;
+            }
             let n = g.data.len();
-            let Some(i) = (g.want..n).chain(0..g.want).find(|i| g.data[*i].is_none() && !g.busy[*i]) else { return true };
+            let Some(i) = (g.want..n).chain(0..g.want).find(|i| g.data[*i].is_none() && !g.busy[*i]) else { return };
             g.busy[i] = true;
             (i, s.parts[i].1.clone())
         };
         drop(s);
-        let mut r = net::bytes(&url);
-        for n in 1..4 {
+        // Now and then a request gets stuck; asking again is quicker than waiting for it.
+        let mut r = net::bytes_within(&url, 5);
+        for (n, secs) in [(0, 6), (1, 8), (2, 12), (3, 30)] {
             if r.is_ok() {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(400 * n));
-            r = net::bytes(&url);
+            std::thread::sleep(Duration::from_millis(300 * n));
+            r = net::bytes_within(&url, secs);
         }
-        let Some(s) = song.upgrade() else { return true };
+        let Some(s) = song.upgrade() else { return };
         let mut g = s.got.lock().unwrap();
         match r {
             Ok(b) => g.data[i] = Some(Arc::new(b)),
             Err(e) => g.error = Some(e.to_string()),
         }
-        let stop = g.error.is_some();
         drop(g);
         s.news.notify_all();
-        if stop {
-            return false;
-        }
     }
-    true
 }
 
 // ---------- Decoding ----------
@@ -137,6 +141,8 @@ pub struct Input {
     pub at: f64,
     /// The one that is played: what it needs is fetched first.
     leads: bool,
+    /// Frames of the current part to leave out, to begin at the second that was asked for.
+    skip: usize,
 }
 
 /// Hears a whole song as fast as it arrives. `out` gets the seconds between levels and the new
@@ -201,7 +207,7 @@ impl Input {
                 let mut p = AudioCodecParameters::new();
                 p.for_codec(CODEC_ID_AAC).with_sample_rate(rate).with_channels(symphonia::core::audio::layouts::CHANNEL_LAYOUT_STEREO);
                 let decoder = CODECS.make_audio_decoder(&p, &Default::default())?;
-                Ok(Input { src: Source::Remote { song: s.clone(), part: 0, at: 0 }, decoder, rate, secs: s.secs, pcm: vec![], at: 0.0, leads: true })
+                Ok(Input { src: Source::Remote { song: s.clone(), part: 0, at: 0 }, decoder, rate, secs: s.secs, pcm: vec![], at: 0.0, skip: 0, leads: true })
             }
             Song::File(path) => {
                 let file = std::fs::File::open(path)?;
@@ -217,7 +223,7 @@ impl Input {
                 let secs = t.num_frames.map_or(0.0, |n| n as f64 / rate as f64);
                 let decoder = CODECS.make_audio_decoder(p, &Default::default())?;
                 let track = t.id;
-                Ok(Input { src: Source::File { format, track, tick }, decoder, rate, secs, pcm: vec![], at: 0.0, leads: true })
+                Ok(Input { src: Source::File { format, track, tick }, decoder, rate, secs, pcm: vec![], at: 0.0, skip: 0, leads: true })
             }
         }
     }
@@ -225,6 +231,7 @@ impl Input {
     /// Decode one more packet into `pcm`.
     pub fn step(&mut self) -> Result<Step> {
         if self.pcm.is_empty()
+            && self.skip == 0
             && let Source::Remote { song, part, at: 0 } = &self.src
             && let Some(p) = song.parts.get(*part)
         {
@@ -252,9 +259,13 @@ impl Input {
                 match frame(&data, *at) {
                     Some((f, next, _)) => {
                         *at = next;
+                        if self.skip > 0 {
+                            self.skip -= 1;
+                            continue;
+                        }
                         break Packet::new(0, Timestamp::new(0), Ticks::from(1024u32), f.to_vec());
                     }
-                    None => (*part, *at) = (*part + 1, 0),
+                    None => (*part, *at, self.skip) = (*part + 1, 0, 0),
                 }
             },
             Source::File { format, track, .. } => loop {
@@ -285,13 +296,10 @@ impl Input {
         match &mut self.src {
             Source::Remote { song, part, at } => {
                 *part = song.parts.partition_point(|p| p.0 <= t).saturating_sub(1);
-                (*at, self.at) = (0, song.parts[*part].0);
-                // Skip whole frames without decoding them, if the part is already here.
-                let data = song.got.lock().unwrap().data[*part].clone();
-                let step = 1024.0 / self.rate as f64;
-                while let Some((_, next, _)) = data.as_ref().and_then(|d| frame(d, *at)).filter(|_| self.at + step <= t) {
-                    (*at, self.at) = (next, self.at + step);
-                }
+                let (start, frame) = (song.parts[*part].0, 1024.0 / self.rate as f64);
+                // The part may not be here yet, so whole frames are left out when it is.
+                self.skip = ((t - start) / frame).max(0.0) as usize;
+                (*at, self.at) = (0, start + self.skip as f64 * frame);
             }
             Source::File { format, track, tick } => {
                 let r = format.seek(SeekMode::Accurate, SeekTo::Time { time: Time::try_from_secs_f64(t).unwrap_or_default(), track_id: Some(*track) })?;
@@ -671,6 +679,20 @@ impl Deck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seeking_to_a_part_that_is_not_here_yet_begins_where_it_was_asked() {
+        let part = Arc::new([0xFF, 0xF1, 0x50, 0x80, 1, 0x3F, 0xFC, 0, 0].repeat(500));
+        let got = Got { data: vec![Some(part.clone()), None], busy: vec![false; 2], want: 0, error: None };
+        let song = Arc::new(Remote { parts: vec![(0.0, String::new()), (10.0, String::new())], secs: 20.0, got: Mutex::new(got), news: Condvar::new() });
+        let mut i = Input::new(&Song::Remote(song.clone())).unwrap();
+        i.seek(14.0).unwrap();
+        assert!((i.at - 14.0).abs() < 0.03 && matches!(i.step().unwrap(), Step::Wait));
+        song.got.lock().unwrap().data[1] = Some(part);
+        i.step().unwrap();
+        let Source::Remote { at, part, .. } = &i.src else { panic!() };
+        assert!((i.at - 14.0).abs() < 0.03 && *part == 1 && *at / 9 == (4.0 * 44100.0 / 1024.0) as usize + 1);
+    }
 
     #[test]
     fn finds_frames_between_tags_and_garbage() {

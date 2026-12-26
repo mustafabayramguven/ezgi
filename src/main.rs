@@ -1,6 +1,7 @@
 //! ezgi: YouTube Music in the terminal, with lyrics that move.
 mod cookies;
 mod ear;
+mod icons;
 mod lyrics;
 mod net;
 mod sound;

@@ -356,7 +356,12 @@ fn player(endpoint: &str, mut body: Value, visitor: &str) -> Result<Value> {
 }
 
 pub fn bytes(url: &str) -> Result<Vec<u8>> {
-    Ok(HTTP.get(url).header("User-Agent", PLAYER).call()?.body_mut().read_to_vec()?)
+    bytes_within(url, 30)
+}
+
+pub fn bytes_within(url: &str, secs: u64) -> Result<Vec<u8>> {
+    let req = HTTP.get(url).header("User-Agent", PLAYER).config().timeout_global(Some(Duration::from_secs(secs))).build();
+    Ok(req.call()?.body_mut().read_to_vec()?)
 }
 
 /// Where the parts of a song's audio (AAC, 128 kbit/s) are: start second and address of each,

@@ -255,7 +255,16 @@ fn show(f: &mut Frame, a: &mut App, r: Rect) {
         write(r.height * 5 / 6, tr("Çalan bir şey yok. / ile ara.", "Nothing is playing. Press / to search."), bold);
         return;
     };
-    if stage::rest(&a.cues, t).0 > 0.7 {
+    if let Some((ink, paper)) = a.stage.print.filter(|_| r.height > 12) {
+        let style = Style::new().fg(ink).bg(paper).bold();
+        let row = Rect::new(r.x + 3, r.bottom() - 2, r.width.saturating_sub(6), 1);
+        let half = Layout::horizontal([Constraint::Fill(1); 2]).spacing(2).split(row);
+        for (text, at, right) in [(&track.title, half[0], false), (&track.artist, half[1], true)] {
+            let wide = (Line::from(text.as_str()).width() as u16).min(at.width);
+            let x = if right { at.right() - wide } else { at.x };
+            f.render_widget(Line::styled(text.as_str(), style), Rect::new(x, at.y, wide, 1));
+        }
+    } else if stage::rest(&a.cues, t).0 > 0.7 {
         write(r.height * 5 / 6, &track.title, bold);
         write(r.height * 5 / 6 + 1, &track.artist, soft);
         if a.timing {

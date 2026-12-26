@@ -7,10 +7,10 @@ YouTube Music in the terminal, with lyrics that move.
 ![Lyrics on the stage](resim/sahne.gif)
 
 - **Your YouTube Music.** The home page is your own: listen again, quick picks, mixes, playlists, albums, artists, likes and radio. It works without an account too.
-- **Lyrics as the main thing.** Words fill the window and light up as they are sung. What they mean shows: fire burns, snow falls, a broken heart breaks. While nobody sings, the cover spins as a record inside the sound.
+- **Lyrics as the main thing.** Words fill the window like a poster: hollow at first, filled as they are sung, on strips that follow the voice or on a page that turns one colour of the cover. What they mean shows: fire burns, snow falls, and a heart, a moon or a paper plane is drawn beside them. While nobody sings, the cover spins as a record inside the sound.
 - **Every song.** If nobody has timed the lyrics of a song, ezgi listens to it and works out when each line is sung.
 - **One file.** No mpv, no yt-dlp, no Python, no fonts to install. It is one static program for any Linux desktop with PipeWire or PulseAudio.
-- **Light.** Next to nothing while a page stands still, a few percent of one core with the stage in full motion.
+- **Light.** Next to nothing while a page stands still, about a tenth of one core with the stage in full motion.
 
 | Home | Lyrics as a list |
 |---|---|
