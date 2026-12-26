@@ -34,13 +34,19 @@ const COME: f64 = 0.24;
 const LEAVE: f64 = 0.18;
 /// Seconds between two pages of one colour, so that they stay special and never flicker.
 const RARE: f64 = 10.0;
+/// The same when a line is sung again at once and wants to be louder.
+const AGAIN: f64 = 5.0;
+/// A page has room for this many letters.
+const FULL: usize = 26;
 /// A pause this long brings the record back.
 const PAUSE: f64 = 3.0;
 const WHITE: Rgb = [255.0; 3];
 const PAPER: Rgb = [244.0, 241.0, 236.0];
 /// Strength of words that are still to come, filled and as an outline.
-const GHOST: f32 = 0.27;
+const GHOST: f32 = 0.42;
 const LINED: f32 = 0.66;
+/// Where the second plate lies, in capital heights.
+const SHADE: (f32, f32) = (0.055, 0.075);
 /// Letters smaller than this (in dots) have no room for an outline.
 const HOLLOW: f32 = 20.0;
 
@@ -136,8 +142,9 @@ impl Letter {
 
     /// Calls `f` with every dot of the page (`page`: its size) that the letter covers when its
     /// corner is at `at`: the dot, the place in the picture and how much is covered.
-    /// Only the picture's rows between `rows` count.
-    fn each(&self, at: (f32, f32), size: f32, rows: (f32, f32), page: (usize, usize), mut f: impl FnMut(usize, usize, f32, f32, f32)) {
+    /// Only the picture's rows between `rows` count. On a page with a slope every column of dots
+    /// sits a little higher or lower than the one before.
+    fn each(&self, at: (f32, f32), size: f32, rows: (f32, f32), page: (usize, usize, f32), mut f: impl FnMut(usize, usize, f32, f32, f32)) {
         let step = 1.0 / size.max(0.01);
         // Boxes are whole pixels of the picture, or solid letters would look woven.
         let side = |v: f32, max: usize| {
@@ -146,6 +153,23 @@ impl Letter {
         };
         let fit = |v: f32, max: usize| (v.ceil().max(0.0) as usize).min(max);
         let (x0, x1) = (fit(at.0, page.0), fit(at.0 + self.w as f32 * size, page.0));
+        if page.2 != 0.0 {
+            for x in x0..x1 {
+                let sx = (x as f32 - at.0) * step;
+                let (a, c) = side(sx, self.w);
+                let top = at.1 + page.2 * (x as f32 - page.0 as f32 / 2.0);
+                for y in fit(top + rows.0 * size, page.1)..fit(top + (self.h as f32).min(rows.1) * size, page.1) {
+                    let sy = (y as f32 - top) * step;
+                    let (b, d) = side(sy, self.h);
+                    let sum = |x: usize, y: usize| self.sums[y * (self.w + 1) + x];
+                    let ink = (sum(c, d) - sum(a, d)) - (sum(c, b) - sum(a, b));
+                    if ink > 0 && c > a {
+                        f(x, y, sx, sy, ink as f32 / (255 * (c - a) * (d - b).max(1)) as f32);
+                    }
+                }
+            }
+            return;
+        }
         for y in fit(at.1 + rows.0 * size, page.1)..fit(at.1 + (self.h as f32).min(rows.1) * size, page.1) {
             let sy = (y as f32 - at.1) * step;
             let (b, d) = side(sy, self.h);
@@ -249,9 +273,12 @@ const HINTS: [(&str, Act, Option<Mood>); 14] = [
 ];
 const BIG: &str = "büyü dünya koca. kocaman sonsuz bağır haykır çığlık herkes big. huge world forever everything infinite scream shout loud";
 
+/// Long enough to stand out, but nothing to shout about.
+const SMALL: &str = "it's. that's. there. here. this. they. them. your. with. from. have. just. what. when. were. been. then. than. will. where. don't. didn't. can't. won't. i'll. you're. they're. we're. i've. için. gibi. daha. ama. kadar. sonra. diye. bile. şimdi. böyle. öyle. bunu. onun. bana. sana. beni. seni. benim. senin";
+
 /// Is the word one of these? Words with a trailing '.' must match whole, others its start.
 fn starts(word: &str, with: &str) -> bool {
-    let w: String = word.to_lowercase().chars().filter(|c| c.is_alphabetic()).collect();
+    let w: String = word.to_lowercase().chars().map(|c| if c == '’' { '\'' } else { c }).filter(|c| c.is_alphabetic() || *c == '\'').collect();
     with.split(' ').any(|h| h.strip_suffix('.').map_or_else(|| w.starts_with(h), |whole| w == whole))
 }
 
@@ -289,6 +316,8 @@ struct Word {
     letters: Vec<(Arc<Letter>, f32)>,
     wide: f32,
     act: Act,
+    /// How much it deserves to be the biggest word of a page; 0 is not at all.
+    loud: usize,
 }
 
 /// What is on the page at one moment: a few words.
@@ -300,9 +329,43 @@ pub struct Cue {
     mood: Option<Mood>,
     icon: Option<Icon>,
     style: Style,
+    set: Set,
+    enter: Enter,
+    /// The next page takes this one away; it does not leave by itself.
+    joined: bool,
+    /// How far the page leans, as a share of its height from one side to the other.
+    lean: f32,
     /// Taken from the text: a line looks the same whenever it comes back.
     seed: u32,
 }
+
+/// How the rows of a page are set.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Set {
+    /// Every row blown up to the full width.
+    Block,
+    /// One size, all from the left.
+    Left,
+    /// One size, every row a step further to the right.
+    Stairs,
+    /// One word as big as the page allows, the others small before and after it.
+    Hero,
+}
+
+/// How a page comes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Enter {
+    /// Out of torn bands, after the last one has left.
+    Torn,
+    /// Pushes the last one out: to the left or upwards.
+    Left,
+    Up,
+    /// A page of one colour comes or goes behind a slanted cut.
+    Cut,
+}
+
+/// A row: its words, how tall they are, and where it starts.
+type Row<'a> = (&'a [Word], f32, f32);
 
 /// What the words stand on.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -326,31 +389,32 @@ pub fn cues(l: &Lyrics) -> Vec<Cue> {
     let turkish = l.lang == "tr" || (l.lang.is_empty() && l.lines.iter().any(|l| l.text.contains(['ğ', 'ı', 'ş', 'İ', 'Ğ', 'Ş'])));
     let mut out: Vec<Cue> = vec![];
     for line in l.lines.iter().filter(|l| l.at >= 0.0) {
-        let (mut used, mut start) = (0, true);
-        for (i, (at, w)) in line.words.iter().enumerate() {
-            let text = upper(w, turkish);
-            let square = text.chars().filter(|c| no_spaces(*c)).count();
-            let len = text.chars().count() + square;
-            // How long it is held: until the next word, but nobody holds a short one forever.
-            let next = line.words.get(i + 1).map_or(line.end.unwrap_or(at + 1.0), |n| n.0);
-            let end = next.clamp(at + 0.12, at + 0.5 + 0.22 * len as f64);
-            if !start {
-                // A breath between words is a good place to change the picture.
-                let last = &out[out.len() - 1];
-                start = used + 1 + len > 26 || last.words.len() == if square > 0 { 8 } else { 5 } || at - last.words[last.words.len() - 1].end > 1.2;
+        let long = |w: &str| {
+            let square = w.chars().filter(|c| no_spaces(*c)).count();
+            (w.chars().count() + square, square > 0)
+        };
+        let ends: Vec<f64> = (0..line.words.len())
+            .map(|i| {
+                // How long it is held: until the next word, but nobody holds a short one forever.
+                let (at, w) = &line.words[i];
+                let next = line.words.get(i + 1).map_or(line.end.unwrap_or(at + 1.0), |n| n.0);
+                next.clamp(at + 0.12, at + 0.5 + 0.22 * long(w).0 as f64)
+            })
+            .collect();
+        for page in pages(&line.words.iter().zip(&ends).map(|((at, w), end)| (*at, *end, long(w))).collect::<Vec<_>>()) {
+            let mut cue = Cue { from: line.words[page.start].0, end: ends[page.end - 1] + 1.0, words: vec![], mood: None, icon: None, style: Style::Open, set: Set::Block, enter: Enter::Torn, joined: false, lean: 0.0, seed: 0 };
+            for i in page {
+                let (at, w) = &line.words[i];
+                let text = upper(w, turkish);
+                let (act, mood) = meaning(w);
+                cue.mood = cue.mood.or(mood);
+                cue.icon = cue.icon.or_else(|| drawing(w));
+                cue.seed = text.bytes().fold(cue.seed, |s, b| noise(s, b as u32));
+                let letters = w.chars().filter(|c| c.is_alphabetic()).count();
+                let loud = if act != Act::Plain { 100 + letters } else if letters < 4 || starts(w, SMALL) { 0 } else { letters };
+                cue.words.push(Word { at: *at, end: ends[i], text, letters: vec![], wide: 0.0, act, loud });
             }
-            if start {
-                (used, start) = (0, false);
-                out.push(Cue { from: *at, end: 0.0, words: vec![], mood: None, icon: None, style: Style::Open, seed: 0 });
-            }
-            let cue = out.last_mut().expect("pushed above");
-            let (act, mood) = meaning(w);
-            cue.mood = cue.mood.or(mood);
-            cue.icon = cue.icon.or_else(|| drawing(w));
-            cue.seed = text.bytes().fold(cue.seed, |s, b| noise(s, b as u32));
-            used += len + usize::from(used > 0);
-            cue.words.push(Word { at: *at, end, text, letters: vec![], wide: 0.0, act });
-            cue.end = end + 1.0;
+            out.push(cue);
         }
     }
     for i in 0..out.len() {
@@ -363,24 +427,95 @@ pub fn cues(l: &Lyrics) -> Vec<Cue> {
         }
     }
     let mut flood = -RARE;
-    for c in &mut out {
+    let mut known: HashMap<u32, (Style, Set)> = HashMap::new();
+    for i in 0..out.len() {
+        let (past, rest) = out.split_at_mut(i);
+        let (last, c) = (past.last_mut(), &mut rest[0]);
         if c.icon == Some(Icon::Heart) && c.words.iter().any(|w| w.act == Act::Break) {
             c.icon = Some(Icon::Broken);
         }
         let pick = chance(c.seed, 1);
         let strong = c.words.len() <= 2 || c.words.iter().any(|w| w.act == Act::Grow);
+        let again = last.as_ref().is_some_and(|l| l.seed == c.seed && c.from - l.end < 1.0);
+        // A line looks the same whenever it comes back, and unlike the one before it.
+        let look = known.get(&c.seed).copied().filter(|_| !again);
+        let before = last.as_ref().map(|l| (l.style, l.set));
         c.style = if c.mood.is_some() {
             Style::Open // things drift behind these
-        } else if (strong || pick < 0.25) && c.from - flood > RARE {
-            flood = c.from;
+        } else if again && c.from - flood > AGAIN || c.from - flood > RARE && look.map_or(strong || pick < 0.25, |l| l.0 == Style::Flood) {
             Style::Flood
-        } else if pick > 0.45 && c.words.iter().all(|w| w.act == Act::Plain) {
+        } else if let Some((style, _)) = look.filter(|l| l.0 != Style::Flood) {
+            style
+        } else if pick > 0.4 && before.is_none_or(|b| b.0 != Style::Strip) && c.words.iter().all(|w| w.act == Act::Plain) {
             Style::Strip
         } else {
             Style::Open
         };
+        if c.style == Style::Flood {
+            flood = c.words.last().map_or(c.from, |w| w.end);
+        }
+        c.set = look.map_or_else(
+            || {
+                let sets = [Set::Hero, Set::Stairs, Set::Block, Set::Hero, Set::Left];
+                let n = (chance(c.seed, 2) * 5.0) as usize;
+                // A drawing already takes the room that these leave empty.
+                let fits = |s: &Set| before.is_none_or(|b| b.1 != *s) && (c.icon.is_none() || !matches!(s, Set::Stairs | Set::Left));
+                (0..5).map(|k| sets[(n + k) % 5]).find(fits).unwrap_or(Set::Block)
+            },
+            |l| l.1,
+        );
+        if !again {
+            known.entry(c.seed).or_insert((c.style, c.set));
+        }
+        // Mostly uphill, like a slogan.
+        c.lean = [-0.13, -0.09, -0.11, 0.09, 0.0][(chance(c.seed, 7) * 5.0) as usize % 5];
+        if c.style != Style::Strip {
+            // A word that is held grows.
+            c.words.iter_mut().filter(|w| w.act == Act::Plain && w.end - w.at > 1.3).for_each(|w| w.act = Act::Grow);
+        }
+        if let Some(l) = last.filter(|l| l.end >= c.from) {
+            c.enter = if c.style == Style::Flood || l.style == Style::Flood {
+                Enter::Cut
+            } else {
+                [Enter::Left, Enter::Up, Enter::Torn][(chance(c.seed, 8) * 3.0) as usize % 3]
+            };
+            l.joined = c.enter != Enter::Torn;
+        }
     }
     dress(&mut out);
+    out
+}
+
+/// Share the words of a line, (start, end, (length, without spaces)), among as few pages as
+/// needed, all about equally full, and no word left alone if that can be helped.
+fn pages(words: &[(f64, f64, (usize, bool))]) -> Vec<std::ops::Range<usize>> {
+    let mut best: Vec<(f64, usize)> = vec![(0.0, 0)];
+    for to in 1..=words.len() {
+        let mut here = (f64::MAX, to - 1);
+        let mut used = 0;
+        for from in (0..to).rev() {
+            used += words[from].2.0 + usize::from(from + 1 < to);
+            let many = to - from > if words[from..to].iter().any(|w| w.2.1) { 8 } else { 5 };
+            // A breath between words is a good place to change the picture.
+            let breath = from + 1 < to && words[from + 1].0 - words[from].1 > 1.2;
+            if from + 1 < to && (used > FULL || many || breath) {
+                break;
+            }
+            let empty = 1.0 - used.min(FULL) as f64 / FULL as f64;
+            let cost = best[from].0 + 10.0 + empty * empty + if to - from == 1 { 0.3 } else { 0.0 };
+            if cost < here.0 {
+                here = (cost, from);
+            }
+        }
+        best.push(here);
+    }
+    let mut out = vec![];
+    let mut to = words.len();
+    while to > 0 {
+        out.push(best[to].1..to);
+        to = best[to].1;
+    }
+    out.reverse();
     out
 }
 
@@ -455,28 +590,46 @@ impl Cue {
         self.mood.is_some() || t < self.from + COME + if self.icon.is_some() { 0.8 } else { 0.1 } || t > self.end - LEAVE - 0.05 || self.words.iter().any(|w| t > w.at - 0.05 && t < w.end + if w.act == Act::Plain { 0.5 } else { 2.0 })
     }
 
-    /// Rows of words and their height, broken where the letters come out biggest in this
-    /// window. Rows are blown up to the full width, like a poster; now and then all are of
-    /// one size and stand on the left instead (the second value).
-    fn plan(&self, w: f32, h: f32) -> (Vec<(&[Word], f32)>, bool) {
+    /// The rows of the page, broken where the letters come out biggest in this window.
+    fn plan(&self, w: f32, h: f32) -> Vec<Row<'_>> {
         let line = self.line();
         let n = self.words.len();
-        let mut best = (vec![], false);
+        let edge = w * 0.07;
+        // The word that means something, else the longest one.
+        let hero = (0..n).filter(|_| self.set == Set::Hero && n > 1).filter(|i| self.words[*i].loud > 0).max_by_key(|i| self.words[*i].loud);
+        if let Some(i) = hero {
+            let hero = self.words[i].wide.max(0.1);
+            let rest = [&self.words[..i], &self.words[i + 1..]];
+            let mut big = (w * 0.86 / hero).min(h * 0.6);
+            let small = |big: f32, words: &[Word]| if words.is_empty() { 0.0 } else { (big * 0.45).min(w * 0.86 / width(words)) };
+            let tall = (big + rest.iter().map(|r| small(big, r)).sum::<f32>()) * line;
+            big *= (h * 0.92 / tall).min(1.0);
+            let at = (w - hero * big) / 2.0;
+            let [a, b] = rest.map(|r| small(big, r));
+            // Small print must stay readable; a long hero with a long tail is no hero.
+            if [a, b].iter().all(|s| *s == 0.0 || *s > (h * 0.11).max(9.0)) {
+                let right = (at + hero * big - width(rest[1]) * b).clamp(0.0, (w - edge / 2.0 - width(rest[1]) * b).max(0.0));
+                let rows = [(rest[0], a, at.min(w - edge / 2.0 - width(rest[0]) * a).max(0.0)), (&self.words[i..=i], big, at), (rest[1], b, right)];
+                return rows.into_iter().filter(|r| !r.0.is_empty()).collect();
+            }
+        }
+        let mut best = vec![];
         let mut most = -1.0;
         // Every bit is a break after that word; there are eight words at most.
         for breaks in 0..1u32 << n.saturating_sub(1) {
-            let aside = breaks > 0 && (self.style == Style::Strip || chance(self.seed, 2) < 0.25);
-            let mut rows: Vec<(&[Word], f32)> = vec![];
+            let same = breaks > 0 && matches!(self.set, Set::Left | Set::Stairs);
+            let mut rows: Vec<Row> = vec![];
             let mut from = 0;
             for i in 1..=n {
                 if i == n || breaks >> (i - 1) & 1 == 1 {
-                    rows.push((&self.words[from..i], 0.0));
+                    rows.push((&self.words[from..i], 0.0, 0.0));
                     from = i;
                 }
             }
             let widest = rows.iter().map(|r| width(r.0)).fold(0.1, f32::max);
+            let room = w * if same && self.set == Set::Stairs { 0.72 } else { 0.86 };
             for r in &mut rows {
-                r.1 = (w * 0.86 / if aside { widest } else { width(r.0).max(0.1) }).min(h * 0.44);
+                r.1 = (room / if same { widest } else { width(r.0).max(0.1) }).min(h * 0.44);
             }
             let shrink = (h * 0.92 / (rows.iter().map(|r| r.1).sum::<f32>() * line).max(1.0)).min(1.0);
             rows.iter_mut().for_each(|r| r.1 *= shrink);
@@ -484,7 +637,18 @@ impl Cue {
             let small = rows.iter().map(|r| r.1).fold(f32::MAX, f32::min);
             let score = small + 0.3 * rows.iter().map(|r| r.1).sum::<f32>() / rows.len().max(1) as f32;
             if score > most {
-                (most, best) = (score, (rows, aside));
+                let last = rows.len().max(2) - 1;
+                // Short rows on the left would leave half the page empty: those climb down instead.
+                let wide = rows.iter().any(|r| width(r.0) * r.1 > w * 0.7);
+                for (k, r) in rows.iter_mut().enumerate() {
+                    let free = w - width(r.0) * r.1;
+                    r.2 = match self.set {
+                        Set::Left if same && wide => edge,
+                        Set::Left | Set::Stairs if same => edge + (free - 2.0 * edge).max(0.0) * k as f32 / last as f32,
+                        _ => free / 2.0,
+                    };
+                }
+                (most, best) = (score, rows);
             }
         }
         best
@@ -502,17 +666,23 @@ impl Cue {
         all
     }
 
-    fn draw(&self, c: &mut Canvas, t: f64, look: &Look, bass: f32) {
+    /// How much of the page has come, 0 to 1: whole by the time the first word is sung.
+    fn come(&self, t: f64) -> f32 {
+        ease(((t - self.from) / (self.words[0].at - self.from).clamp(0.08, COME)) as f32)
+    }
+
+    /// `by`: how far the whole page is pushed aside. `over`: how much of it the next one took.
+    fn draw(&self, c: &mut Canvas, t: f64, look: &Look, bass: f32, by: (f32, f32), over: f32) {
         let (w, h) = (c.w as f32, c.h as f32);
-        // Whole by the time the first word is sung.
-        let come = ease(((t - self.from) / (self.words[0].at - self.from).clamp(0.08, COME)) as f32);
-        let gone = 1.0 - ease(((self.end - t) / LEAVE) as f32);
+        let come = if matches!(self.enter, Enter::Left | Enter::Up) || self.enter == Enter::Cut && self.style != Style::Flood { 1.0 } else { self.come(t) };
+        let gone = if self.joined { over } else { 1.0 - ease(((self.end - t) / LEAVE) as f32) };
         let papers = self.papers(look);
         let paper = papers[0];
         let ink = paper.map(|v| v * 0.1);
         // Pages of one colour come and go behind a slanted cut, strips close behind the voice.
         let slant = if self.style == Style::Flood { 0.5 } else { 0.0 };
         let cut = |k: f32| k * (w + h * slant + 2.0) - 1.0;
+        let drop = if c.coarse { 0.0 } else { self.lean * h.min(w * 0.6) };
         c.clip = (slant, if self.style == Style::Open { f32::MIN } else { cut(gone) }, if self.style == Style::Flood { cut(come) } else { f32::MAX });
         if self.style == Style::Flood {
             c.fill((0.0, 0.0), (w, h), paper, 1.0);
@@ -524,31 +694,31 @@ impl Cue {
         let left = chance(self.seed, 4) < 0.5;
         let (from, room) = if icon.is_some() { (if left { size * 1.05 } else { 0.0 }, w - size * 1.05) } else { (0.0, w) };
         if let Some(i) = icon {
-            let at = (if left { size * 0.68 } else { w - size * 0.68 }, h * (0.4 + 0.2 * chance(self.seed, 5)));
+            let at = (by.0 + if left { size * 0.68 } else { w - size * 0.68 }, by.1 + h * (0.4 + 0.2 * chance(self.seed, 5)));
             let color = if self.style == Style::Flood { ink } else { look.accent };
             sketch(c, i, at, size * 0.4 * (1.0 + 0.08 * bass), color, ((t - self.from) / 0.8) as f32, gone, t as f32);
         }
-        let (rows, aside) = self.plan(room, h);
+        c.tilt = drop / w.max(1.0);
+        let rows = self.plan(room, h - drop.abs() * room / w.max(1.0));
         let line = self.line();
         let tall = rows.iter().map(|r| r.1).sum::<f32>() * line;
-        let still = come >= 1.0 && gone <= 0.0;
+        let still = come >= 1.0 && gone <= 0.0 && by == (0.0, 0.0);
         // Torn into bands that slide together, and apart again.
         let torn = match self.style {
             Style::Flood => 0.0,
             Style::Strip => 1.0 - come,
             Style::Open => (1.0 - come).max(gone),
         };
-        let mut y = (h - tall) / 2.0 + (line - LINE) / 2.0;
+        // The slope turns around the middle of the window, not of the words.
+        let mut y = by.1 + (h - tall) / 2.0 + (line - LINE) / 2.0 - c.tilt * (from + room / 2.0 - w / 2.0);
         // Most words just stand there: those are drawn once and kept until one of them
         // starts or stops moving.
         let mut places = vec![];
         let mut echoes = vec![];
         let alone = rows.len() == 1 && icon.is_none() && self.style != Style::Strip && !c.coarse && rows[0].1 >= HOLLOW;
-        for (n, (words, cap)) in rows.into_iter().enumerate() {
-            let mut x = from + if aside { room * 0.08 } else { (room - width(words) * cap) / 2.0 };
+        for (n, (words, cap, x)) in rows.into_iter().enumerate() {
+            let mut x = by.0 + from + x;
             if self.style == Style::Strip {
-                // Every other row is pushed in a little.
-                x += if aside && n % 2 == 1 { (room * 0.88 - width(words) * cap - room * 0.08).clamp(0.0, cap * 0.5) } else { 0.0 };
                 let (mut at, mut end) = (x, None);
                 for w in words {
                     if t >= w.at - 0.04 {
@@ -596,12 +766,14 @@ impl Cue {
             }
         }
         let sign = places.iter().fold((self.from.to_bits(), 0u64), |s, p| (s.0, s.1.wrapping_mul(3) + p.still.as_ref().map_or(0, |s| if s.sung { 2 } else { 1 })));
-        c.keep(sign, &places, self.style);
-        let lit = Lit { style: self.style, ink, torn, on: if self.style == Style::Strip { come } else { on } };
+        let shade = look.shade();
+        c.keep(sign, &places, self.style, shade);
+        let lit = Lit { style: self.style, ink, shade, torn, on: if self.style == Style::Strip { come } else { on } };
         for p in places.iter().filter(|p| p.still.is_none()) {
             p.word.draw(c, p.at, p.cap, t, &lit, look, bass);
         }
         c.clip = (0.0, f32::MIN, f32::MAX);
+        c.tilt = 0.0;
     }
 }
 
@@ -651,6 +823,8 @@ struct Lit {
     style: Style,
     /// Colour of sung letters that stand on light paper.
     ink: Rgb,
+    /// Colour printed under white letters, a little off, like a second plate.
+    shade: Rgb,
     /// How far the letters are torn apart, 0 to 1.
     torn: f32,
     /// How much of the page is here, 0 to 1.
@@ -794,9 +968,9 @@ impl Word {
                 }
                 continue;
             }
-            // A shadow keeps white words readable on light covers.
+            // It also keeps white words readable on light covers.
             if open && (self.act != Act::Break || past < 0.0) {
-                c.letter(l, (x + cap * 0.035, y + cap * 0.05), size, [0.0; 3], Paint { a: a * 0.4, ghost: 0.0, ..paint });
+                c.letter(l, (x + cap * SHADE.0, y + cap * SHADE.1), size, lit.shade, Paint { a, ghost: 0.0, ..paint });
             }
             match self.act {
                 Act::Break if past > 0.0 => {
@@ -835,6 +1009,10 @@ impl Default for Look {
 }
 
 impl Look {
+    fn shade(&self) -> Rgb {
+        self.accent.map(|v| v * v / 255.0 * 0.62)
+    }
+
     pub fn new(cover: &RgbImage) -> Self {
         let mut bins: HashMap<[u8; 3], (f32, Rgb)> = HashMap::new();
         let sat = |c: &Rgb| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
@@ -951,18 +1129,20 @@ struct Canvas {
     sign: (u64, u64),
     /// Only dots with x + slant * y between the two others are painted: (slant, from, to).
     clip: (f32, f32, f32),
+    /// Slope of letters and strips, around the middle of the page.
+    tilt: f32,
     coarse: bool,
 }
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { w: 0, h: 0, back: vec![], px: vec![], used: vec![], kept: vec![], sign: (0, 0), clip: (0.0, f32::MIN, f32::MAX), coarse: false }
+        Canvas { w: 0, h: 0, back: vec![], px: vec![], used: vec![], kept: vec![], sign: (0, 0), clip: (0.0, f32::MIN, f32::MAX), tilt: 0.0, coarse: false }
     }
 }
 
 impl Canvas {
     /// Put the words that stand still on the page.
-    fn keep(&mut self, sign: (u64, u64), places: &[Place], style: Style) {
+    fn keep(&mut self, sign: (u64, u64), places: &[Place], style: Style, shade: Rgb) {
         let cols = self.w / 2;
         if self.sign != sign {
             self.sign = sign;
@@ -971,14 +1151,14 @@ impl Canvas {
                 let Some(Still { sung, a, hollow }) = still else { continue };
                 let size = cap / CAP;
                 // Dark on light paper; else white, with a shadow under what has been sung.
-                let (shade, off, bright) = match style {
+                let (dark, off, bright) = match style {
                     Style::Flood => (a * 0.9, 0.0, 0.0),
                     Style::Strip if *sung => (0.9, 0.0, 0.0),
-                    _ => (if *sung { 0.4 } else { 0.0 }, cap * 0.05, *a),
+                    _ => (if *sung { 1.0 } else { 0.0 }, *cap, *a),
                 };
-                for (side, a, off) in [(0, shade, off), (1, bright, 0.0)] {
+                for (side, a, off) in [(0, dark, off), (1, bright, 0.0)] {
                     for (l, x) in word.letters.iter().filter(|_| a > 0.0) {
-                        l.each((at.0 + x * cap + off * 0.7, at.1 + off), size, (0.0, f32::MAX), (self.w, self.h), |x, y, sx, sy, ink| {
+                        l.each((at.0 + x * cap + off * SHADE.0, at.1 + off * SHADE.1), size, (0.0, f32::MAX), (self.w, self.h, self.tilt), |x, y, sx, sy, ink| {
                             let ink = if *hollow { l.rim(sx, sy, size) } else { ink };
                             let dot = &mut cells.entry((y / 4 * cols + x / 2) as u32).or_default()[y % 4 * 2 + x % 2][side];
                             *dot = (*dot).max((ink * a * 255.0) as u8);
@@ -988,14 +1168,14 @@ impl Canvas {
             }
             self.kept = cells.into_iter().collect();
         }
+        let under = if style == Style::Open { shade } else { [0.0; 3] };
         for n in 0..self.kept.len() {
             let (i, ink) = self.kept[n];
             let (cx, cy) = (i as usize % cols, i as usize / cols);
             self.cell(cx, cy);
             for (k, [dark, bright]) in ink.into_iter().enumerate() {
                 let p = &mut self.px[(cy * 4 + k / 2) * self.w + cx * 2 + k % 2];
-                let (d, b) = (1.0 - dark as f32 / 255.0, bright as f32 / 255.0);
-                *p = p.map(|v| v * d + (255.0 - v * d) * b);
+                *p = blend(blend(*p, under, dark as f32 / 255.0), WHITE, bright as f32 / 255.0);
             }
         }
     }
@@ -1026,26 +1206,27 @@ impl Canvas {
     /// One colour from corner to corner, within the clip. Whole cells become background.
     fn fill(&mut self, from: (f32, f32), to: (f32, f32), c: Rgb, a: f32) {
         let (slant, lo, hi) = self.clip;
-        let within = |v: f32, max: usize| (v.round().max(0.0) as usize).min(max);
         // Coarse pictures have half as many rows; an edge between two of them would be grey.
-        let row = |v: f32| if self.coarse { (v / 2.0).round() * 2.0 } else { v };
-        let (y0, y1) = (within(row(from.1), self.h), within(row(to.1), self.h));
-        for cy in y0 / 4..y1.div_ceil(4) {
-            // What the clip leaves of these four rows of dots: all of it from `x0` to `x1`.
-            let lean = slant * cy as f32 * 4.0;
-            let (x0, x1) = (within(from.0.max(lo - lean), self.w), within(to.0.min(hi - lean), self.w));
-            let (all0, all1) = (x0, within(to.0.min(hi - lean - slant * 3.0), self.w));
-            let whole = cy * 4 >= y0 && cy * 4 + 4 <= y1;
-            for cx in x0 / 2..x1.div_ceil(2) {
+        let row = |v: f32| if self.coarse { (v / 2.0).round() * 2.0 } else { v.round() };
+        let (x0, x1, y0, y1) = (from.0.round(), to.0.round(), row(from.1), row(to.1));
+        let (mid, tilt) = (self.w as f32 / 2.0, self.tilt);
+        let drop = tilt.abs() * mid;
+        let within = |v: f32, max: usize| (v.max(0.0) as usize).min(max);
+        for cy in within(y0 - drop, self.h) / 4..within(y1 + drop + 1.0, self.h).div_ceil(4) {
+            for cx in within(x0, self.w) / 2..within(x1, self.w).div_ceil(2) {
+                let cover: [f32; 8] = std::array::from_fn(|k| {
+                    let (x, y) = ((cx * 2 + k % 2) as f32, (cy * 4 + k / 2) as f32);
+                    let (cut, up) = (x + slant * y, y - tilt * (x - mid));
+                    let inside = x >= x0 && x < x1 && cut >= lo && cut < hi;
+                    if inside { (up - y0 + 1.0).min(y1 - up).clamp(0.0, 1.0) } else { 0.0 }
+                });
                 let i = cy * (self.w / 2) + cx;
-                if whole && cx * 2 >= all0 && cx * 2 + 2 <= all1 && !self.used[i] {
+                if !self.used[i] && cover == [1.0; 8] {
                     self.back[i] = blend(self.back[i], c, a);
                     continue;
                 }
-                for y in (cy * 4).max(y0)..(cy * 4 + 4).min(y1) {
-                    for x in (cx * 2).max(x0)..(cx * 2 + 2).min(x1) {
-                        self.mix(x as i32, y as i32, c, a);
-                    }
+                for (k, k_a) in cover.into_iter().enumerate() {
+                    self.mix((cx * 2 + k % 2) as i32, (cy * 4 + k / 2) as i32, c, a * k_a);
                 }
             }
         }
@@ -1070,7 +1251,7 @@ impl Canvas {
     }
 
     fn letter(&mut self, l: &Letter, at: (f32, f32), size: f32, c: Rgb, p: Paint) {
-        l.each(at, size, (p.top, p.bottom), (self.w, self.h), |x, y, sx, sy, ink| {
+        l.each(at, size, (p.top, p.bottom), (self.w, self.h, self.tilt), |x, y, sx, sy, ink| {
             let sung = ((p.edge - x as f32) / p.soft + 0.5).clamp(0.0, 1.0);
             let ghost = if p.hollow && sung < 1.0 && p.ghost > 0.0 { p.ghost * l.rim(sx, sy, size) } else { p.ghost * ink };
             let mut a = ghost + (p.a * ink - ghost) * sung;
@@ -1094,6 +1275,7 @@ impl Canvas {
             return;
         }
         let r = CAP * 0.42;
+        let at = (at.0, at.1 + self.tilt * (at.0 + l.w as f32 * size / 2.0 - self.w as f32 / 2.0));
         let fit = |v: f32, by: f32, max: usize| ((v / by).max(0.0) as usize).min(max);
         let (cols, rows) = (self.w / 2, self.h / 4);
         for cy in fit(at.1 - r * size, 4.0, rows)..fit(at.1 + (l.h as f32 + r) * size + 4.0, 4.0, rows) {
@@ -1272,7 +1454,7 @@ impl Stage {
         }
         let mut c = Canvas { w, h, back: vec![rgb(ground); w * h / 8], px: vec![[0.0; 3]; w * h], used: vec![false; w * h / 8], coarse, ..Canvas::default() };
         let top = ((h as f32 - cap * (1.0 + ABOVE + BELOW)) / 2.0).round();
-        let page = (w, h);
+        let page = (w, h, 0.0);
         let mut at = 0.0;
         for (i, (l, x)) in letters.iter().enumerate() {
             at = (x * cap).round() + i as f32;
@@ -1343,10 +1525,28 @@ impl Stage {
         let bass = self.sound.bass();
         let cue = at(cues, t);
         if let Some(cue) = cue {
+            let i = cues.partition_point(|c| c.from <= t) - 1;
+            let come = cue.come(t);
+            // While a page comes, the one that it takes the place of is still there.
+            let last = i.checked_sub(1).map(|i| &cues[i]).filter(|l| l.joined && come < 1.0);
+            let push = match cue.enter {
+                Enter::Left => (fw, 0.0),
+                Enter::Up => (0.0, fh),
+                _ => (0.0, 0.0),
+            };
+            let by = |k: f32| (push.0 * k, push.1 * k);
             if let Some(m) = cue.mood {
                 drift(c, m, s, ((t - cue.from) * 2.0).min((cue.end - t) * 4.0).clamp(0.0, 1.0) as f32, &self.look);
             }
-            cue.draw(c, t, &self.look, bass);
+            // A page of one colour lies on top, whether it comes or goes.
+            let on_top = last.is_some_and(|l| l.style == Style::Flood) && cue.style != Style::Flood;
+            if let Some(l) = last.filter(|_| !on_top) {
+                l.draw(c, t, &self.look, bass, by(-come), 0.0);
+            }
+            cue.draw(c, t, &self.look, bass, by(1.0 - come), 0.0);
+            if let Some(l) = last.filter(|_| on_top) {
+                l.draw(c, t, &self.look, bass, (0.0, 0.0), come);
+            }
             busy |= cue.busy(t);
         }
         self.canvas.show(buf, r, coarse);
@@ -1561,11 +1761,11 @@ mod tests {
     fn rows_fit_the_window_whatever_its_shape() {
         let c = &cues(&lyrics("en", &[&[(1.0, "never"), (1.3, "gonna"), (1.6, "give"), (1.9, "you"), (2.2, "up")]]))[0];
         for (w, h) in [(400.0, 160.0), (160.0, 160.0), (60.0, 300.0)] {
-            let rows = c.plan(w, h).0;
+            let rows = c.plan(w, h);
             assert_eq!(rows.iter().map(|r| r.0.len()).sum::<usize>(), 5);
             assert!(rows.iter().all(|r| width(r.0) * r.1 < w) && rows.iter().map(|r| r.1).sum::<f32>() * LINE < h);
         }
-        assert!(c.plan(400.0, 160.0).0.len() < c.plan(60.0, 300.0).0.len());
+        assert!(c.plan(400.0, 160.0).len() < c.plan(60.0, 300.0).len());
     }
 
     #[test]
@@ -1573,6 +1773,9 @@ mod tests {
         assert_eq!(meaning("Yağmurlar"), (Act::Wave, Some(Mood::Rain)));
         assert_eq!(meaning("falling,"), (Act::Fall, None));
         assert_eq!(meaning("kırıldı").0, Act::Break);
+        let loud = |text: &str| cues(&lyrics("en", &[&text.split(' ').enumerate().map(|(i, w)| (i as f64 * 0.4, w)).collect::<Vec<_>>()]))[0].words.iter().map(|w| w.loud).collect::<Vec<_>>();
+        assert_eq!(loud("it's you and love"), [0, 0, 0, 104]);
+        assert_eq!(loud("don't you wonder"), [0, 0, 6]);
         // Look alike, mean something else.
         for w in ["yanımda", "karar", "düşünce", "kırmızı", "hotel", "kaç", "suç"] {
             assert_eq!(meaning(w), (Act::Plain, None), "{w}");
@@ -1631,7 +1834,33 @@ mod tests {
         let chorus: Vec<(f64, &str)> = "ben sana ne yaptım söyle".split(' ').enumerate().map(|(i, w)| (i as f64 * 0.4, w)).collect();
         let later: Vec<(f64, &str)> = chorus.iter().map(|w| (w.0 + 60.0, w.1)).collect();
         let c = cues(&lyrics("tr", &[&chorus, &later]));
-        assert_eq!((c[0].seed, c[0].style, c[0].icon), (c[1].seed, c[1].style, c[1].icon));
+        assert_eq!((c[0].seed, c[0].style, c[0].set, c[0].icon), (c[1].seed, c[1].style, c[1].set, c[1].icon));
+        // Sung twice in a row, the second time is louder.
+        let twice: Vec<(f64, &str)> = chorus.iter().map(|w| (w.0 + 2.5, w.1)).collect();
+        let c = cues(&lyrics("tr", &[&chorus, &twice]));
+        assert!(c[0].style != Style::Flood && c[1].style == Style::Flood && c[0].joined);
+    }
+
+    #[test]
+    fn no_word_is_left_alone() {
+        let words = |text: &str| text.split(' ').enumerate().map(|(i, w)| (i as f64, i as f64 + 0.9, (w.chars().count(), false))).collect::<Vec<_>>();
+        assert_eq!(pages(&words("gözlerim yine yolunu gözlüyor")), [0..2, 2..4]);
+        assert_eq!(pages(&words("sen bize gelin gelesin")).len(), 1);
+        assert_eq!(pages(&words("supercalifragilisticexpialidocious")).len(), 1);
+        assert!(pages(&[]).is_empty());
+        // A long breath parts them all the same.
+        assert_eq!(pages(&[(0.0, 0.5, (3, false)), (4.0, 4.5, (3, false))]), [0..1, 1..2]);
+    }
+
+    #[test]
+    fn a_leaning_page_covers_as_much_as_a_straight_one() {
+        let count = |tilt: f32| {
+            let mut c = Canvas { w: 120, h: 64, back: vec![[0.0; 3]; 960], px: vec![[0.0; 3]; 7680], used: vec![false; 960], tilt, ..Canvas::default() };
+            c.fill((20.0, 20.0), (100.0, 40.0), WHITE, 1.0);
+            (0..7680).map(|i| if c.used[i / 120 / 4 * 60 + i % 120 / 2] { c.px[i][0] } else { c.back[i / 120 / 4 * 60 + i % 120 / 2][0] }).sum::<f32>() / 255.0
+        };
+        assert_eq!(count(0.0), 1600.0);
+        assert!((count(0.1) - 1600.0).abs() < 40.0, "{}", count(0.1));
     }
 
     #[test]
@@ -1639,7 +1868,7 @@ mod tests {
         let lines: Vec<Vec<(f64, &str)>> = (0..20).map(|i| vec![(1.0 + i as f64 * 2.0, "hey"), (1.4 + i as f64 * 2.0, "you")]).collect();
         let c = cues(&lyrics("en", &lines.iter().map(Vec::as_slice).collect::<Vec<_>>()));
         let floods: Vec<f64> = c.iter().filter(|c| c.style == Style::Flood).map(|c| c.from).collect();
-        assert!(floods.len() > 2 && floods.windows(2).all(|f| f[1] - f[0] > RARE));
+        assert!(floods.len() > 2 && floods.windows(2).all(|f| f[1] - f[0] > AGAIN));
         let area = Rect::new(0, 0, 60, 16);
         let (mut s, mut b) = (Stage::default(), Buffer::empty(area));
         s.draw(&mut b, area, floods[1] + COME + 0.05, &c, None, None, "", false);
