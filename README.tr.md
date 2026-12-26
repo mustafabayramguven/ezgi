@@ -44,7 +44,7 @@ En iyi, gerçek renk destekleyen bir terminalde görünür. foot, kitty ve Ghost
 | `,` `.` | 10 saniye geri ya da ileri |
 | `+` `-` | ses |
 | `b` `a` | beğen, sıraya ekle |
-| `s` | sözler sahne ya da liste olarak |
+| `s` | söz sahnesini aç; oradayken sahne ile liste arasında geç |
 | `[` `]` | sözleri 0,1 sn kaydır, şarkı için hatırlanır |
 | `g` | ince ya da büyük noktalar |
 | `q` | çık |

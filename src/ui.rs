@@ -421,7 +421,7 @@ fn player(f: &mut Frame, a: &mut App, r: Rect) {
         let at = Rect::new(low.x + keys_from, low.y, low.width.saturating_sub(keys_from + 13), 1).intersection(low);
         f.render_widget(Line::from(format!(" {s} ").fg(k.ink).bg(k.other).bold()), at);
     }
-    let keys = [("⏎", tr("çal", "play"), KeyCode::Enter), ("b", tr("beğen", "like"), KeyCode::Char('b')), ("a", tr("sıraya ekle", "queue"), KeyCode::Char('a')), ("/", tr("ara", "search"), KeyCode::Char('/')), ("s", tr("söz stili", "lyric style"), KeyCode::Char('s')), ("[", "", KeyCode::Char('[')), ("]", tr("söz kaydır", "shift lyrics"), KeyCode::Char(']')), (",", "", KeyCode::Char(',')), (".", tr("sar", "seek"), KeyCode::Char('.')), ("␣", tr("duraklat", "pause"), KeyCode::Char(' ')), ("q", tr("çık", "quit"), KeyCode::Char('q'))];
+    let keys = [("⏎", tr("çal", "play"), KeyCode::Enter), ("b", tr("beğen", "like"), KeyCode::Char('b')), ("a", tr("sıraya ekle", "queue"), KeyCode::Char('a')), ("/", tr("ara", "search"), KeyCode::Char('/')), ("s", if a.view == View::Playing && !a.st.list_lyrics { tr("söz listesi", "lyric list") } else { tr("söz sahnesi", "lyric stage") }, KeyCode::Char('s')), ("[", "", KeyCode::Char('[')), ("]", tr("söz kaydır", "shift lyrics"), KeyCode::Char(']')), (",", "", KeyCode::Char(',')), (".", tr("sar", "seek"), KeyCode::Char('.')), ("␣", tr("duraklat", "pause"), KeyCode::Char(' ')), ("q", tr("çık", "quit"), KeyCode::Char('q'))];
     let parts = keys.into_iter().flat_map(|(key, what, code)| [(key.fg(k.strip).bold(), Some(Hit::Key(code))), (if what.is_empty() { " ".into() } else { format!(" {what}   ").fg(k.dim) }, Some(Hit::Key(code)))]).collect();
     buttons(f, &mut hits, help, parts);
     a.hits.extend(hits);

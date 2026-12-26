@@ -777,7 +777,9 @@ impl App {
                 self.save();
             }
             KeyCode::Char('s') => {
-                self.st.list_lyrics = !self.st.list_lyrics;
+                // From any other page it opens the stage; a switch nobody sees would only confuse.
+                self.st.list_lyrics = self.view == View::Playing && !self.st.list_lyrics;
+                self.go(View::Playing);
                 self.save();
             }
             KeyCode::Char('a') => self.enqueue(),
