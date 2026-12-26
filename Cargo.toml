@@ -1,0 +1,65 @@
+[package]
+name = "ezgi"
+version = "0.2.0"
+edition = "2024"
+description = "YouTube Music in the terminal, with lyrics that move"
+license = "MIT"
+repository = "https://github.com/shabyous/ezgi"
+readme = "README.md"
+exclude = [".github", "resim"]
+
+# No "depends": the program is one static file. The sound server is part of every desktop.
+[package.metadata.deb]
+maintainer = "shabyous <shabyous@users.noreply.github.com>"
+section = "sound"
+depends = ""
+assets = [
+    ["target/release/ezgi", "usr/bin/", "755"],
+    ["paket/ezgi.desktop", "usr/share/applications/", "644"],
+    ["paket/ezgi.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["font/OFL.txt", "usr/share/doc/ezgi/", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/ezgi", dest = "/usr/bin/ezgi", mode = "755" },
+    { source = "paket/ezgi.desktop", dest = "/usr/share/applications/ezgi.desktop", mode = "644" },
+    { source = "paket/ezgi.svg", dest = "/usr/share/icons/hicolor/scalable/apps/ezgi.svg", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/ezgi/LICENSE", mode = "644" },
+    { source = "font/OFL.txt", dest = "/usr/share/licenses/ezgi/OFL.txt", mode = "644" },
+]
+
+[dependencies]
+ab_glyph = "0.2"
+aes = "0.9"
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+pulseaudio = "0.3"
+ratatui = "0.30"
+rusqlite = { version = "0.44", features = ["bundled"] }
+rustfft = "6.4"
+rustix = { version = "1", features = ["event", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1_smol = "1"
+symphonia = { version = "0.6", default-features = false, features = ["aac", "isomp4", "mp3", "flac", "ogg", "vorbis", "wav", "pcm", "id3v2", "opt-simd"] }
+symphonia-opus = "0.1"
+ureq = { version = "3", features = ["json"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "unwind"
+strip = true
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+# Close to the release build but quick to make, for measuring.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = false
+debug = "line-tables-only"

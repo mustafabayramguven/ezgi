@@ -1,0 +1,66 @@
+# ezgi
+
+*[English](README.md)*
+
+Terminalde YouTube Music, hareketli şarkı sözleriyle.
+
+![Sahnede şarkı sözleri](resim/sahne.gif)
+
+- **Senin YouTube Music'in.** Ana sayfa kendi sayfan: yeniden dinle, hızlı seçimler, mix'ler, listeler, albümler, sanatçılar, beğeniler ve radyo. Hesap açmadan da çalışır.
+- **Önce sözler.** Kelimeler pencereyi doldurur ve söylendikleri anda parlar. Anlamları da görünür: ateş yanar, kar yağar, kırılan kalp kırılır. Kimse söylemezken kapak, sesin ortasında plak gibi döner.
+- **Her şarkı.** Bir şarkının sözlerini kimse zamanlamamışsa ezgi şarkıyı dinler ve hangi satırın ne zaman söylendiğini kendisi bulur.
+- **Tek dosya.** mpv, yt-dlp, Python ya da yazı tipi kurmak gerekmez. PipeWire ya da PulseAudio olan her Linux masaüstünde çalışan tek bir programdır.
+- **Hafif.** Sayfa dururken neredeyse hiç, sahne tam hareketteyken tek çekirdeğin yüzde birkaçı.
+
+| Ana sayfa | Liste olarak sözler |
+|---|---|
+| ![Ana sayfa](resim/ana.png) | ![Söz listesi](resim/liste.png) |
+
+## Kurulum
+
+    curl -fsSL https://raw.githubusercontent.com/shabyous/ezgi/main/install.sh | sh
+
+`~/.local/bin` içine tek dosya koyar, yönetici izni istemez. x86_64 ve aarch64 için `.deb`, `.rpm` ve düz arşivler [Releases](https://github.com/shabyous/ezgi/releases) sayfasında, Arch için `PKGBUILD` [`paket/`](paket/PKGBUILD) klasöründedir.
+
+Kaynaktan, Rust ve bir C derleyicisiyle:
+
+    cargo install --git https://github.com/shabyous/ezgi
+
+En iyi, gerçek renk destekleyen bir terminalde görünür. foot, kitty ve Ghostty en ince noktaları çizer; diğerlerinde noktalar biraz daha büyüktür (`g` ile değişir).
+
+## Kullanım
+
+    ezgi                 aç
+    ezgi giris [brave]   tarayıcındaki YouTube Music oturumunu kullan
+    ezgi cikis           bağlantıyı kaldır
+    ezgi dil en|tr       arayüz dilini seç
+
+| Tuş | |
+|---|---|
+| `1`–`5` | şimdi dinle, ara, çalan, sıradaki, kitaplık |
+| `/` | ara |
+| `Enter` `Esc` | çal ya da aç, geri |
+| `Boşluk` `n` `p` | duraklat, sonraki, önceki |
+| `,` `.` | 10 saniye geri ya da ileri |
+| `+` `-` | ses |
+| `b` `a` | beğen, sıraya ekle |
+| `s` | sözler sahne ya da liste olarak |
+| `[` `]` | sözleri 0,1 sn kaydır, şarkı için hatırlanır |
+| `g` | ince ya da büyük noktalar |
+| `q` | çık |
+
+Fare her yerde çalışır: tıkla, çalmak için çift tıkla, sıraya eklemek için sağ tıkla, çubukları sürükle, bir söz satırına tıklayıp oraya git. `~/Music` içindeki dosyalar kitaplıkta görünür.
+
+## Bilmen gerekenler
+
+- **Giriş**, her açılışta bu bilgisayardaki bir tarayıcının (Firefox, Chrome, Chromium, Brave, Edge, Vivaldi, Opera) çerezlerini okur. ezgi bunları diske yazmaz ve yalnızca YouTube'a gönderir. Hesabında değiştirdiği tek şey `b` ile verdiğin ya da geri aldığın beğenidir; burada çaldıkların YouTube'un kendi geçmişinde görünmez.
+- **Sözler** YouTube Music'ten ve [LRCLIB](https://lrclib.net)'den gelir. Dinleyerek bulunan zamanlar iyi bir tahmindir, çoğunlukla yarım saniye içindedir.
+- ezgi Google'ın ürünü değildir ve belgelenmemiş bir arayüz kullanır; YouTube bir şeyi değiştirirse çalışmayabilir. Yaş sınırı olan şarkılar çalmaz.
+- Sakladığı her şey `~/.local/share/ezgi` içindedir.
+
+## Derleme ve test
+
+    cargo test
+    cargo test pictures -- --ignored    # bütün efektleri target/pictures içine çizer
+
+MIT lisansı. Yazı tipi Anton (SIL Open Font License, `font/OFL.txt`).

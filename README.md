@@ -1,0 +1,66 @@
+# ezgi
+
+*[Türkçe](README.tr.md)*
+
+YouTube Music in the terminal, with lyrics that move.
+
+![Lyrics on the stage](resim/sahne.gif)
+
+- **Your YouTube Music.** The home page is your own: listen again, quick picks, mixes, playlists, albums, artists, likes and radio. It works without an account too.
+- **Lyrics as the main thing.** Words fill the window and light up as they are sung. What they mean shows: fire burns, snow falls, a broken heart breaks. While nobody sings, the cover spins as a record inside the sound.
+- **Every song.** If nobody has timed the lyrics of a song, ezgi listens to it and works out when each line is sung.
+- **One file.** No mpv, no yt-dlp, no Python, no fonts to install. It is one static program for any Linux desktop with PipeWire or PulseAudio.
+- **Light.** Next to nothing while a page stands still, a few percent of one core with the stage in full motion.
+
+| Home | Lyrics as a list |
+|---|---|
+| ![Home page](resim/ana.png) | ![Lyric list](resim/liste.png) |
+
+## Install
+
+    curl -fsSL https://raw.githubusercontent.com/shabyous/ezgi/main/install.sh | sh
+
+This puts one file into `~/.local/bin` and needs no root. There are also `.deb` and `.rpm` packages and plain archives for x86_64 and aarch64 under [Releases](https://github.com/shabyous/ezgi/releases), and a `PKGBUILD` for Arch in [`paket/`](paket/PKGBUILD).
+
+From source, with Rust and a C compiler:
+
+    cargo install --git https://github.com/shabyous/ezgi
+
+It looks best in a terminal with true colour. foot, kitty and Ghostty draw the finest dots; others get slightly larger ones (`g` switches).
+
+## Use
+
+    ezgi                 open
+    ezgi login [brave]   use the YouTube Music session of your browser
+    ezgi logout          forget it
+    ezgi lang en|tr      language of the interface
+
+| Key | |
+|---|---|
+| `1`–`5` | listen now, search, playing, queue, library |
+| `/` | search |
+| `Enter` `Esc` | play or open, back |
+| `Space` `n` `p` | pause, next, previous |
+| `,` `.` | 10 seconds back or forward |
+| `+` `-` | volume |
+| `b` `a` | like, add to queue |
+| `s` | lyrics as a stage or a list |
+| `[` `]` | shift the lyrics by 0.1 s, remembered for the song |
+| `g` | finer or larger dots |
+| `q` | quit |
+
+The mouse works everywhere: click, double click to play, right click to queue, drag the bars, click a lyric line to jump to it. Music files in `~/Music` are listed in the library.
+
+## Good to know
+
+- **Signing in** reads the cookies of a browser on this computer (Firefox, Chrome, Chromium, Brave, Edge, Vivaldi, Opera) each time ezgi starts. They are not written to disk by ezgi and go only to YouTube. The only thing ezgi changes in your account is a like you give or take with `b`; what you play here does not appear in YouTube's own history.
+- **Lyrics** come from YouTube Music and [LRCLIB](https://lrclib.net). Times worked out by listening are a good guess, usually within half a second.
+- ezgi is not made or approved by Google and uses an interface that is not documented, so it can stop working when YouTube changes something. Songs with an age limit do not play.
+- Everything it keeps is in `~/.local/share/ezgi`.
+
+## Build and test
+
+    cargo test
+    cargo test pictures -- --ignored    # draws every effect into target/pictures
+
+MIT licence. The typeface is Anton (SIL Open Font License, `font/OFL.txt`).

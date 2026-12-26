@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=ezgi
+GenericName=Music Player
+GenericName[tr]=Müzik Çalar
+Comment=YouTube Music in the terminal, with lyrics that move
+Comment[tr]=Terminalde YouTube Music, hareketli şarkı sözleriyle
+Exec=ezgi
+Icon=ezgi
+Terminal=true
+Categories=AudioVideo;Audio;Player;ConsoleOnly;
+Keywords=music;lyrics;youtube;müzik;söz;
