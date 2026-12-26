@@ -229,25 +229,48 @@ impl Ear {
     /// One entry per `Some`, in order. Returns `None` when it cannot be done or when the text does
     /// not convincingly fit what is sung (instrumental, wrong lyrics).
     pub fn align(&self, lines: &[Option<&str>]) -> Option<Vec<(f64, f64)>> {
+        self.fit(lines, true)
+    }
+
+    /// The same while the song is still arriving: only the lines that were surely heard already.
+    pub fn align_so_far(&self, lines: &[Option<&str>]) -> Option<Vec<(f64, f64)>> {
+        self.fit(lines, false)
+    }
+
+    /// Seconds heard until now.
+    pub fn secs(&self) -> f64 {
+        self.heard.len() as f64 * self.step()
+    }
+
+    fn fit(&self, lines: &[Option<&str>], whole: bool) -> Option<Vec<(f64, f64)>> {
         let text = Text::new(lines);
-        let sounds = text.sounds();
         let song = Song::new(&self.heard, 2.0 * self.step())?;
         // Every sound takes at least one frame; near that limit nothing is left to decide.
-        if text.lines.is_empty() || sounds * 5 > song.frames * 4 {
+        if text.lines.is_empty() || whole && text.sounds() * 5 > song.frames * 4 {
             return None;
         }
-        let (chain, emission) = song.adapt(&text);
-        let (fit, starts) = song.starts(&chain, &emission);
+        let (chain, emission) = song.adapt(&text, whole);
+        let (fit, starts) = song.starts(&chain, &emission, whole);
+        let path = song.walk(&chain, &emission, whole);
+        let reached = *path.last()? as usize;
+        let sounds = chain.class[..=reached].iter().filter(|c| **c != GAP).count();
+        // Too little text says nothing about whether it is the right one.
+        if !whole && sounds < 60 {
+            return None;
+        }
         for decoy in [text.backwards(false), text.backwards(true)] {
-            let (chain, emission) = song.adapt(&decoy);
-            let gain = (fit - song.starts(&chain, &emission).0) / sounds as f64;
+            let (chain, emission) = song.adapt(&decoy, whole);
+            let gain = (fit - song.starts(&chain, &emission, whole).0) / sounds as f64;
             if gain.is_nan() || gain < CONVINCED {
                 return None;
             }
         }
-        let path = song.walk(&chain, &emission);
         let mut times: Vec<(f64, f64)> = Vec::with_capacity(starts.len());
         for (line, start) in starts.iter().enumerate() {
+            // What comes next may still change the reading of the last seconds.
+            if !whole && (chain.first[line] > reached || *start > self.secs() - 4.0) {
+                break;
+            }
             let floor = times.last().map_or(0.0, |t| t.0 + 0.05);
             let end = path.partition_point(|&s| s as usize <= chain.last[line]);
             times.push(((start - LEAD).max(floor), end as f64 * song.step));
@@ -469,7 +492,8 @@ impl Chain {
             }
             c.last.push(c.class.len() - 1);
             let end = i + 1 == count;
-            if *stanza || end { c.pause(0.9, 0.05 * step, !end) } else { c.pause(0.4, step, true) }
+            // Within a stanza waiting is dear: shouts in a long intro must not pass for its lines.
+            if *stanza || end { c.pause(0.9, 0.05 * step, !end) } else { c.pause(0.4, 2.0 * step, true) }
         }
         c
     }
@@ -544,12 +568,18 @@ impl Song {
     }
 
     /// Learns the singer's pace and voice from a first alignment.
-    fn adapt(&self, text: &Text) -> (Chain, Emission) {
+    fn adapt(&self, text: &Text, whole: bool) -> (Chain, Emission) {
         let mut vowel = VOWEL;
         let mut emission = self.emission(&SOUNDS);
         for _ in 0..2 {
             let chain = Chain::new(text, vowel, self.step);
-            let path = self.walk(&chain, &emission);
+            let mut path = self.walk(&chain, &emission, whole);
+            if !whole && path.last().is_some_and(|s| *s < 8) {
+                // An unusual voice may pass for silence, and nothing would be learned from it.
+                let mut dear = emission.clone();
+                dear.iter_mut().for_each(|e| e[GAP as usize] -= 1.0);
+                path = self.walk(&chain, &dear, whole);
+            }
             let (mut sum, mut count) = ([[0f32; SPECTRUM]; CLASSES], [0f32; CLASSES]);
             for (&s, x) in path.iter().zip(&self.spectrum) {
                 let c = chain.class[s as usize] as usize;
@@ -571,8 +601,8 @@ impl Song {
         (Chain::new(text, vowel, self.step), emission)
     }
 
-    /// Most probable state of every frame.
-    fn walk(&self, chain: &Chain, emission: &Emission) -> Vec<u32> {
+    /// Most probable state of every frame. It ends with the text only if the song is `whole`.
+    fn walk(&self, chain: &Chain, emission: &Emission, whole: bool) -> Vec<u32> {
         let n = chain.class.len();
         // Two cells of padding in front stand for "no predecessor".
         let mut now = vec![NEVER; n + 2];
@@ -612,6 +642,9 @@ impl Song {
             std::mem::swap(&mut now, &mut new);
         }
         let mut s = if now[n] > now[n + 1] { n - 2 } else { n - 1 };
+        if !whole {
+            s = (0..n).max_by(|a, b| now[a + 2].total_cmp(&now[b + 2])).unwrap_or(0);
+        }
         let mut path = vec![0; self.frames];
         for t in (0..self.frames).rev() {
             path[t] = s as u32;
@@ -622,7 +655,7 @@ impl Song {
 
     /// Log likelihood of the text, and the median start second of each line over all walks: unlike
     /// the single best walk, it does not jump when two readings are about equally good.
-    fn starts(&self, chain: &Chain, emission: &Emission) -> (f64, Vec<f64>) {
+    fn starts(&self, chain: &Chain, emission: &Emission, whole: bool) -> (f64, Vec<f64>) {
         let n = chain.class.len();
         let lines = chain.first.len();
         let front = |v: &[f32]| -> Vec<f64> { [0.0; 2].into_iter().chain(v.iter().map(|&x| (x as f64).exp())).collect() };
@@ -674,13 +707,14 @@ impl Song {
             }
             std::mem::swap(&mut now, &mut new);
         }
-        total += (now[n] + now[n + 1]).ln();
+        let ends = if whole { n - 2 } else { 0 };
+        total += now[ends + 2..n + 2].iter().sum::<f64>().ln();
 
         // Backwards; here the padding is behind.
         let (next, skip) = (&next[2..], &skip[2..]);
         let mut after = vec![0f64; n + 2];
         let mut g = vec![0f64; n + 2];
-        after[n - 2..n].fill(1.0);
+        after[ends..n].fill(1.0);
         let mut offset = 0.0;
         for t in (0..self.frames).rev() {
             for (line, &s) in chain.first.iter().enumerate() {
@@ -848,6 +882,26 @@ mod tests {
         }
         let wrong = ["mor dağlar", "oy benim yarim", "gel gel", "yollar uzun", "bana bir şey", "derdim var"].map(Some);
         assert!(ear.align(&wrong).is_none());
+    }
+
+    #[test]
+    fn half_a_song_gives_the_lines_heard_until_then() {
+        let (mut audio, mut noise, mut truth) = (Vec::new(), 1, Vec::new());
+        rest(&mut audio, &mut noise, 3.0);
+        for line in LINES.iter().cycle().take(18) {
+            truth.push(audio.len() as f64 / 2.0 / RATE as f64);
+            sing(&mut audio, &mut noise, &line.replace(' ', "").replace('ı', "i"));
+            rest(&mut audio, &mut noise, 0.7);
+        }
+        let lines: Vec<_> = LINES.iter().cycle().take(18).map(|l| Some(*l)).collect();
+        let mut ear = Ear::new(RATE, true);
+        ear.hear(&audio[..audio.len() * 2 / 3 / 2 * 2]);
+        let times = ear.align_so_far(&lines).expect("clear singing");
+        assert!((8..=12).contains(&times.len()), "{} lines", times.len());
+        // A line near the end may still move a little once the rest is there.
+        let off: Vec<f64> = times.iter().zip(&truth).map(|(t, s)| (t.0 - s).abs()).collect();
+        assert!(off.iter().all(|o| *o < 1.0) && off.iter().filter(|o| **o > 0.4).count() < 2, "{times:?} {truth:?}");
+        assert!(Ear::new(RATE, true).align_so_far(&lines).is_none());
     }
 
     #[test]

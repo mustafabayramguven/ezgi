@@ -12,6 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const YTM: &str = "https://music.youtube.com";
 const SONGS_ONLY: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA==";
 
+const VIDEOS_ONLY: &str = "EgWKAQIQAWoKEAkQChAFEAMQBA==";
+
 pub static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).build().into());
 static SESSION: OnceLock<Session> = OnceLock::new();
 
@@ -118,6 +120,46 @@ fn rows(v: &Value) -> Vec<Track> {
 
 pub fn search(q: &str) -> Result<Vec<Track>> {
     Ok(rows(&call("search", json!({"query": q, "params": SONGS_ONLY}), false)?))
+}
+
+pub fn videos(q: &str) -> Result<Vec<Track>> {
+    Ok(rows(&call("search", json!({"query": q, "params": VIDEOS_ONLY}), false)?))
+}
+
+/// What is said in a video, as YouTube itself wrote it down, every word with its second; and the
+/// language. Empty if there is nothing.
+pub fn captions(id: &str) -> Result<(Vec<(f64, String)>, String)> {
+    let v = player("player", json!({"videoId": id, "contentCheckOk": true, "racyCheckOk": true}), &visitor()?)?;
+    let tracks = v["captions"]["playerCaptionsTracklistRenderer"]["captionTracks"].as_array().cloned().unwrap_or_default();
+    // The one made by listening; others may be translations.
+    let Some(t) = tracks.iter().find(|t| t["kind"] == "asr") else { return Ok(Default::default()) };
+    let url = t["baseUrl"].as_str().unwrap_or("");
+    let list: Value = serde_json::from_slice(&bytes_within(&format!("{url}&fmt=json3"), 10)?)?;
+    Ok((caption_words(&list), t["languageCode"].as_str().unwrap_or("").into()))
+}
+
+fn caption_words(list: &Value) -> Vec<(f64, String)> {
+    let mut out = vec![];
+    for e in list["events"].as_array().into_iter().flatten() {
+        for s in e["segs"].as_array().into_iter().flatten() {
+            let at = e["tStartMs"].as_f64().unwrap_or(0.0) + s["tOffsetMs"].as_f64().unwrap_or(0.0);
+            // "[Müzik]" is not sung and ">>" only says that somebody else goes on.
+            let mut said = String::new();
+            let mut depth = 0;
+            for c in s["utf8"].as_str().unwrap_or("").chars() {
+                match c {
+                    '[' | '(' => depth += 1,
+                    ']' | ')' => depth -= 1,
+                    c if depth <= 0 && c != '>' => said.push(c),
+                    _ => {}
+                }
+            }
+            let words = said.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric));
+            // Mostly there is one word; more follow each other at an ordinary pace.
+            out.extend(words.enumerate().map(|(i, w)| (at / 1000.0 + i as f64 * 0.3, w.to_string())));
+        }
+    }
+    out
 }
 
 /// Songs YouTube Music would play after this one, closest first.
@@ -506,6 +548,26 @@ mod tests {
         let s = Session { cookie: String::new(), sapisid: "bb".into() };
         // echo -n "1 bb https://music.youtube.com" | sha1sum
         assert_eq!(s.auth(1), "SAPISIDHASH 1_e3fe9f6e0b1639a13527d2b24cd1d2250eb35c31");
+    }
+
+    #[test]
+    fn only_what_is_said_is_kept() {
+        let v = json!({"events": [{"tStartMs": 1000, "segs": [{"utf8": ">> [müzik] >> Uyan Alim"}, {"utf8": " uyan", "tOffsetMs": 900}]}, {"tStartMs": 3000, "segs": [{"utf8": "\n"}]}]});
+        let w = caption_words(&v);
+        assert_eq!(w.iter().map(|w| w.1.as_str()).collect::<Vec<_>>(), ["Uyan", "Alim", "uyan"]);
+        assert_eq!((w[0].0, w[2].0), (1.0, 1.9));
+    }
+
+    /// IDS="a b" cargo test captions_come -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn captions_come() {
+        for id in std::env::var("IDS").unwrap().split(' ') {
+            println!("{id} {:?}", captions(id).map(|(w, l)| (l, w.len(), w.into_iter().take(12).collect::<Vec<_>>())));
+        }
+        for t in videos("Zeynep Elimden Bir Şey Gelmez").unwrap().iter().take(5).chain(videos("kibar gelin").unwrap().iter().take(6)) {
+            println!("{} {} | {} | {}", t.id, t.secs, t.artist, t.title);
+        }
     }
 
     /// Needs the network: cargo test -- --ignored

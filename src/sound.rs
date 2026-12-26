@@ -1,7 +1,7 @@
 //! Sound without any outside program: a song is fetched in parts, decoded here and handed to
 //! the sound server (PulseAudio, or PipeWire speaking its language). The server also tells
 //! what is leaving the speakers this moment, which is what the lyrics follow.
-use crate::ear::{BANDS, Ear};
+use crate::ear::Ear;
 use crate::{Msg, net, tr};
 use anyhow::{Context, Result, bail};
 use pulseaudio::protocol::{self as pa, Command, ProtocolError};
@@ -145,9 +145,9 @@ pub struct Input {
     skip: usize,
 }
 
-/// Hears a whole song as fast as it arrives. `out` gets the seconds between levels and the new
-/// ones, and says whether to go on.
-pub fn listen(song: &Song, detail: bool, mut out: impl FnMut(f64, Vec<[f32; BANDS]>) -> bool) -> Result<Ear> {
+/// Hears a whole song as fast as it arrives. `out` sees the ear after every bit and says whether to
+/// go on.
+pub fn listen(song: &Song, detail: bool, mut out: impl FnMut(&mut Ear) -> bool) -> Result<Ear> {
     let mut input = Input::new(song)?;
     input.leads = false;
     let mut ear = Ear::new(input.rate, detail);
@@ -166,12 +166,12 @@ pub fn listen(song: &Song, detail: bool, mut out: impl FnMut(f64, Vec<[f32; BAND
         ear.hear(&input.pcm);
         input.at += (input.pcm.len() / 2) as f64 / input.rate as f64;
         input.pcm.clear();
-        if !out(ear.step(), ear.levels()) {
+        if !out(&mut ear) {
             bail!("stopped");
         }
     }
     ear.hear(&input.pcm);
-    out(ear.step(), ear.levels());
+    out(&mut ear);
     Ok(ear)
 }
 

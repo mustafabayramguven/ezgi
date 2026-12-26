@@ -8,7 +8,7 @@ YouTube Music in the terminal, with lyrics that move.
 
 - **Your YouTube Music.** The home page is your own: listen again, quick picks, mixes, playlists, albums, artists, likes and radio. It works without an account too.
 - **Lyrics as the main thing.** Words fill the window like a poster: hollow at first, filled as they are sung, on strips that follow the voice or on a page that turns one colour of the cover. What they mean shows: fire burns, snow falls, and a heart, a moon or a paper plane is drawn beside them. While nobody sings, the cover spins as a record inside the sound.
-- **Every song.** If nobody has timed the lyrics of a song, ezgi listens to it and works out when each line is sung. For covers and folk songs it also tries the words other singers use, and shows them only if the sound agrees.
+- **Every song.** If nobody has timed the lyrics of a song, ezgi listens to it and works out when each line is sung. This starts while the song is still arriving. If nobody wrote the words down for this recording, it tries those of other singers and the ones YouTube heard in videos of the song, and puts them on the stage only if the sound agrees.
 - **One file.** No mpv, no yt-dlp, no Python, no fonts to install. It is one static program for any Linux desktop with PipeWire or PulseAudio.
 - **Light.** Next to nothing while a page stands still, about a tenth of one core with the stage in full motion.
 
@@ -54,7 +54,7 @@ The mouse works everywhere: click, double click to play, right click to queue, d
 ## Good to know
 
 - **Signing in** reads the cookies of a browser on this computer (Firefox, Chrome, Chromium, Brave, Edge, Vivaldi, Opera) each time ezgi starts. They are not written to disk by ezgi and go only to YouTube. The only thing ezgi changes in your account is a like you give or take with `b`; what you play here does not appear in YouTube's own history.
-- **Lyrics** come from YouTube Music and [LRCLIB](https://lrclib.net). Times worked out by listening are a good guess, usually within half a second.
+- **Lyrics** come from YouTube Music, [LRCLIB](https://lrclib.net) and YouTube's automatic captions, which may mishear a word. Times worked out by listening are a good guess, usually within half a second.
 - ezgi is not made or approved by Google and uses an interface that is not documented, so it can stop working when YouTube changes something. Songs with an age limit do not play.
 - Everything it keeps is in `~/.local/share/ezgi`.
 

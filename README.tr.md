@@ -8,7 +8,7 @@ Terminalde YouTube Music, hareketli şarkı sözleriyle.
 
 - **Senin YouTube Music'in.** Ana sayfa kendi sayfan: yeniden dinle, hızlı seçimler, mix'ler, listeler, albümler, sanatçılar, beğeniler ve radyo. Hesap açmadan da çalışır.
 - **Önce sözler.** Kelimeler pencereyi bir afiş gibi doldurur: önce içi boştur, söylendikçe dolar; sesi izleyen şeritlerin ya da kapağın bir rengine bürünen sayfanın üstünde durur. Anlamları da görünür: ateş yanar, kar yağar, yanlarına bir kalp, bir ay ya da kâğıttan bir uçak çizilir. Kimse söylemezken kapak, sesin ortasında plak gibi döner.
-- **Her şarkı.** Bir şarkının sözlerini kimse zamanlamamışsa ezgi şarkıyı dinler ve hangi satırın ne zaman söylendiğini kendisi bulur. Cover ve türkülerde başka yorumcuların sözlerini de dener, yalnızca ses doğrularsa gösterir.
+- **Her şarkı.** Bir şarkının sözlerini kimse zamanlamamışsa ezgi şarkıyı dinler ve hangi satırın ne zaman söylendiğini kendisi bulur. Bunun için şarkının inmesini beklemez. Bu kaydın sözünü kimse yazmamışsa başka yorumcuların sözlerini ve YouTube'un şarkının videolarında duyduklarını dener, yalnızca ses doğrularsa sahneye çıkarır.
 - **Tek dosya.** mpv, yt-dlp, Python ya da yazı tipi kurmak gerekmez. PipeWire ya da PulseAudio olan her Linux masaüstünde çalışan tek bir programdır.
 - **Hafif.** Sayfa dururken neredeyse hiç, sahne tam hareketteyken tek çekirdeğin onda biri kadar.
 
@@ -54,7 +54,7 @@ Fare her yerde çalışır: tıkla, çalmak için çift tıkla, sıraya eklemek 
 ## Bilmen gerekenler
 
 - **Giriş**, her açılışta bu bilgisayardaki bir tarayıcının (Firefox, Chrome, Chromium, Brave, Edge, Vivaldi, Opera) çerezlerini okur. ezgi bunları diske yazmaz ve yalnızca YouTube'a gönderir. Hesabında değiştirdiği tek şey `b` ile verdiğin ya da geri aldığın beğenidir; burada çaldıkların YouTube'un kendi geçmişinde görünmez.
-- **Sözler** YouTube Music'ten ve [LRCLIB](https://lrclib.net)'den gelir. Dinleyerek bulunan zamanlar iyi bir tahmindir, çoğunlukla yarım saniye içindedir.
+- **Sözler** YouTube Music'ten, [LRCLIB](https://lrclib.net)'den ve YouTube'un otomatik altyazılarından gelir; altyazılar bazen bir kelimeyi yanlış duyar. Dinleyerek bulunan zamanlar iyi bir tahmindir, çoğunlukla yarım saniye içindedir.
 - ezgi Google'ın ürünü değildir ve belgelenmemiş bir arayüz kullanır; YouTube bir şeyi değiştirirse çalışmayabilir. Yaş sınırı olan şarkılar çalmaz.
 - Sakladığı her şey `~/.local/share/ezgi` içindedir.
 

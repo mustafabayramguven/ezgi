@@ -261,7 +261,7 @@ impl App {
 
     /// Words without times are read from the list; they come on stage once the ear has timed them.
     pub fn on_stage(&self) -> bool {
-        self.view == View::Playing && !self.st.list_lyrics && !self.lyrics.untimed()
+        self.view == View::Playing && !self.st.list_lyrics && self.lyrics.to_read().is_none()
     }
 
     /// Band levels at this second of the song, if that part was heard already.
@@ -394,10 +394,10 @@ impl App {
     fn listen(&self, song: &Song) {
         let (song, heard) = (song.clone(), self.heard.clone());
         std::thread::spawn(move || {
-            let _ = sound::listen(&song, false, |step, l| {
+            let _ = sound::listen(&song, false, |ear| {
                 let mut h = heard.lock().unwrap();
-                h.0 = step;
-                h.1.extend(l);
+                h.0 = ear.step();
+                h.1.extend(ear.levels());
                 Arc::strong_count(&heard) > 1 // nobody looks at it any more
             });
         });
@@ -420,7 +420,7 @@ impl App {
             let mut l = Lyrics::default();
             lyrics::fetch(&t, &dir, |found| l = found);
             if l.unheard()
-                && let Ok(ear) = sound::listen(&song, true, |_, _| true)
+                && let Ok(ear) = sound::listen(&song, true, |_| true)
             {
                 lyrics::keep(&t, &dir, &l.by_ear(&ear));
             }
@@ -433,9 +433,20 @@ impl App {
         let Some(song) = self.songs.get(&t.id).cloned().filter(|_| self.lyrics.unheard() && !self.timing) else { return };
         self.timing = true;
         let (l, dir) = (self.lyrics.clone(), self.dir.join("sozler"));
-        let heard = self.heard.clone();
+        let (heard, tx) = (self.heard.clone(), self.tx.clone());
         self.bg(move || {
-            let ear = sound::listen(&song, true, |_, _| Arc::strong_count(&heard) > 1);
+            // On a slow line the song takes a while: what was heard so far is shown meanwhile.
+            let (mut fits, mut next, mut last) = (None, 20.0, Instant::now());
+            let ear = sound::listen(&song, true, |ear| {
+                if ear.secs() > next && last.elapsed() > Duration::from_millis(1500) {
+                    if let Some(l) = l.so_far(ear, &mut fits) {
+                        let cues = stage::cues(&l);
+                        let _ = tx.send(Msg::Lyrics(t.id.clone(), l, cues));
+                    }
+                    (next, last) = (ear.secs() + 5.0, Instant::now());
+                }
+                Arc::strong_count(&heard) > 1
+            });
             let l = match ear {
                 Ok(ear) => {
                     let l = l.by_ear(&ear);

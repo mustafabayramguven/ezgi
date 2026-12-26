@@ -270,13 +270,13 @@ fn playing(f: &mut Frame, a: &mut App, r: Rect) {
         f.render_widget(Paragraph::new(info), Rect::new(r.x, cover.bottom() + 1, size, 3).intersection(r));
         words = Rect::new(r.x + size + 4, r.y, r.width.saturating_sub(size + 4), r.height);
     }
-    let lines = &a.lyrics.lines;
+    let lines = a.lyrics.to_read().unwrap_or(&a.lyrics.lines);
     if lines.is_empty() {
         f.render_widget(Paragraph::new(tr("Söz bulunamadı.", "No lyrics found.")).fg(k.dim), words);
     } else if lines[0].at < 0.0 {
         // Nobody knows when these are sung: the page moves along with the song.
         if a.timing {
-            f.render_widget(Paragraph::new(Span::styled(tr("  SÖZLER DİNLENEREK ZAMANLANIYOR  ", "  TIMING THE LYRICS BY EAR  "), Style::new().fg(k.ink).bg(k.strip).bold())), Rect { height: 1, ..words }.intersection(words));
+            f.render_widget(Paragraph::new(Span::styled(if a.lyrics.lines.is_empty() { tr("  OLASI SÖZLER, DİNLENİYOR  ", "  POSSIBLE LYRICS, LISTENING  ") } else { tr("  SÖZLER DİNLENEREK ZAMANLANIYOR  ", "  TIMING THE LYRICS BY EAR  ") }, Style::new().fg(k.ink).bg(k.strip).bold())), Rect { height: 1, ..words }.intersection(words));
             words = Rect { y: words.y + 2, height: words.height.saturating_sub(2), ..words }.intersection(r);
         }
         let text: Vec<Line> = lines.iter().map(|l| Line::from(l.text.as_str())).collect();
