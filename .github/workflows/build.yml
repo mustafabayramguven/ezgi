@@ -68,8 +68,8 @@ jobs:
         include:
           - { image: "debian:12", install: "dpkg -i /p/ezgi-x86_64.deb" }
           - { image: "ubuntu:22.04", install: "dpkg -i /p/ezgi-x86_64.deb" }
-          - { image: "fedora:latest", install: "rpm -i /p/ezgi-x86_64.rpm" }
-          - { image: "opensuse/tumbleweed", install: "rpm -i /p/ezgi-x86_64.rpm" }
+          - { image: "fedora:latest", install: "rpm -i --nosignature /p/ezgi-x86_64.rpm" }
+          - { image: "opensuse/tumbleweed", install: "rpm -i --nosignature /p/ezgi-x86_64.rpm" }
           - { image: "alpine:latest", install: "tar xzf /p/ezgi-x86_64.tar.gz -C /tmp && cp /tmp/ezgi-x86_64/ezgi /usr/bin/" }
           - { image: "archlinux:latest", install: "tar xzf /p/ezgi-x86_64.tar.gz -C /tmp && cp /tmp/ezgi-x86_64/ezgi /usr/bin/" }
     steps:
