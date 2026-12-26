@@ -453,7 +453,7 @@ impl App {
                     lyrics::keep(&t, &dir, &l);
                     l
                 }
-                Err(_) => Lyrics { guess: true, loans: vec![], ..l },
+                Err(_) => Lyrics { guess: l.guess || l.untimed(), checked: true, loans: vec![], ..l },
             };
             let cues = stage::cues(&l);
             Msg::Lyrics(t.id, l, cues)

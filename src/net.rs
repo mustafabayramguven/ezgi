@@ -126,16 +126,25 @@ pub fn videos(q: &str) -> Result<Vec<Track>> {
     Ok(rows(&call("search", json!({"query": q, "params": VIDEOS_ONLY}), false)?))
 }
 
-/// What is said in a video, as YouTube itself wrote it down, every word with its second; and the
-/// language. Empty if there is nothing.
-pub fn captions(id: &str) -> Result<(Vec<(f64, String)>, String)> {
+/// What is known about the words of a video.
+#[derive(Debug, Default)]
+pub struct Said {
+    /// As YouTube itself wrote them down by listening, every word with its second.
+    pub words: Vec<(f64, String)>,
+    pub lang: String,
+    /// The text below the video.
+    pub about: String,
+}
+
+pub fn captions(id: &str) -> Result<Said> {
     let v = player("player", json!({"videoId": id, "contentCheckOk": true, "racyCheckOk": true}), &visitor()?)?;
     let tracks = v["captions"]["playerCaptionsTracklistRenderer"]["captionTracks"].as_array().cloned().unwrap_or_default();
+    let about = v["videoDetails"]["shortDescription"].as_str().unwrap_or("").to_string();
     // The one made by listening; others may be translations.
-    let Some(t) = tracks.iter().find(|t| t["kind"] == "asr") else { return Ok(Default::default()) };
+    let Some(t) = tracks.iter().find(|t| t["kind"] == "asr") else { return Ok(Said { about, ..Default::default() }) };
     let url = t["baseUrl"].as_str().unwrap_or("");
     let list: Value = serde_json::from_slice(&bytes_within(&format!("{url}&fmt=json3"), 10)?)?;
-    Ok((caption_words(&list), t["languageCode"].as_str().unwrap_or("").into()))
+    Ok(Said { words: caption_words(&list), lang: t["languageCode"].as_str().unwrap_or("").into(), about })
 }
 
 fn caption_words(list: &Value) -> Vec<(f64, String)> {
@@ -563,7 +572,7 @@ mod tests {
     #[ignore]
     fn captions_come() {
         for id in std::env::var("IDS").unwrap().split(' ') {
-            println!("{id} {:?}", captions(id).map(|(w, l)| (l, w.len(), w.into_iter().take(12).collect::<Vec<_>>())));
+            println!("{id} {:?}", captions(id));
         }
         for t in videos("Zeynep Elimden Bir Şey Gelmez").unwrap().iter().take(5).chain(videos("kibar gelin").unwrap().iter().take(6)) {
             println!("{} {} | {} | {}", t.id, t.secs, t.artist, t.title);

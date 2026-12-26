@@ -33,6 +33,9 @@ pub struct Lyrics {
     /// words: that was tried and did not work.
     #[serde(default)]
     pub guess: bool,
+    /// The ear has compared written times with the sound.
+    #[serde(default)]
+    pub checked: bool,
     /// Nobody wrote the words down for this singer: those of others who sing a song of this
     /// name. To be shown only once the sound has proved them right.
     #[serde(skip)]
@@ -72,18 +75,84 @@ impl Lyrics {
 
     /// The sound still has to say when, or even whether, these words are sung.
     pub fn unheard(&self) -> bool {
-        self.untimed() && !self.guess || !self.loans.is_empty()
+        self.untimed() && !self.guess || !self.loans.is_empty() || self.unchecked()
+    }
+
+    fn unchecked(&self) -> bool {
+        !self.lines.is_empty() && !self.untimed() && !self.guess && !self.checked
+    }
+
+    /// Written times often belong to another cut of the song: seconds early, or drifting away.
+    /// Moves them to where the ear heard the lines; None if they are right or nothing is certain.
+    fn moved(&self, times: &[(f64, f64)]) -> Option<Lyrics> {
+        let sung = self.lines.iter().filter(|l| !l.text.trim().is_empty());
+        let pairs: Vec<(f64, f64)> = sung.zip(times).map(|(l, t)| (l.at, t.0 - l.at)).collect();
+        let middle = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v.get(v.len() / 2).copied().unwrap_or(0.0)
+        };
+        let n = pairs.len();
+        if n < 6 {
+            return None;
+        }
+        // The ear errs now and then for a few lines, so most of them have to agree on one reason.
+        let near = |lines: &[(f64, f64)], by: &dyn Fn(f64) -> f64| lines.iter().filter(|p| (p.1 - by(p.0)).abs() < 0.6).count() as f64 / lines.len() as f64;
+        let shift = |lines: &[(f64, f64)]| middle(lines.iter().map(|p| p.1).collect());
+        // Something was cut out or added at one place.
+        let split = (6..n.saturating_sub(5)).map(|i| {
+            let (a, b) = pairs.split_at(i);
+            let (x, y) = (shift(a), shift(b));
+            (near(a, &|_| x).min(near(b, &|_| y)), i, x, y)
+        });
+        let split = split.filter(|s| s.0 >= 0.8 && (s.2 - s.3).abs() > 1.5).max_by(|a, b| a.0.total_cmp(&b.0));
+        // A shift stays the same; at another speed the difference grows evenly.
+        let slopes = pairs.iter().enumerate().flat_map(|(i, a)| pairs[i + 1..].iter().filter(|b| b.0 - a.0 > 20.0).map(|b| (b.1 - a.1) / (b.0 - a.0)));
+        let slope = middle(slopes.collect()).clamp(-0.08, 0.08);
+        let even = [0.0, slope].map(|slope| {
+            let shift = middle(pairs.iter().map(|p| p.1 - slope * p.0).collect());
+            (near(&pairs, &|at| shift + slope * at), slope, shift)
+        });
+        let even = if even[1].0 > even[0].0 + 0.05 { even[1] } else { even[0] };
+        let right = pairs.iter().filter(|p| p.1.abs() < 0.8).count() * 10 >= n * 3;
+        let by: Vec<f64> = match split {
+            Some((good, at, x, y)) if good > even.0 => (0..n).map(|i| if i < at { x } else { y }).collect(),
+            _ if right || even.0 < 0.7 => return None,
+            _ => pairs.iter().map(|p| even.2 + even.1 * p.0).collect(),
+        };
+        let mut i = 0;
+        let lines = self.lines.iter().map(|l| {
+            // Lines that the ear has not reached yet move with the last one.
+            let by = by[i.min(n - 1)];
+            i += !l.text.trim().is_empty() as usize;
+            let to = |at: f64| (at + by).max(0.0);
+            Line { at: to(l.at), end: l.end.map(to), text: l.text.clone(), words: l.words.iter().map(|w| (to(w.0), w.1.clone())).collect() }
+        });
+        let mut lines: Vec<Line> = lines.collect();
+        lines.sort_by(|a, b| a.at.total_cmp(&b.at));
+        Some(Lyrics { lines, ..self.clone() })
     }
 
     /// Times found by listening; the words of other singers only if they are really sung here.
     pub fn by_ear(self, ear: &Ear) -> Lyrics {
+        if self.unchecked() {
+            let times = ear.align(&self.clone().without_times().stanzas());
+            return Lyrics { checked: true, ..times.and_then(|t| self.moved(&t)).unwrap_or(self) };
+        }
         let own = Some(&self).filter(|l| !l.lines.is_empty());
-        let fit = own.into_iter().chain(&self.loans).find_map(|l| Some(l.timed(&ear.align(&l.stanzas())?)));
+        // Words of this very recording come first; of the others, those that explain the most.
+        let fit = own.and_then(|l| Some(l.timed(&ear.align(&l.stanzas())?))).or_else(|| {
+            let fits = self.loans.iter().filter_map(|l| Some((l, ear.rate(&l.stanzas())?)));
+            fits.max_by(|a, b| a.1.0.total_cmp(&b.1.0)).map(|(l, (_, times))| l.timed(&times))
+        });
         fit.unwrap_or(Lyrics { guess: true, loans: vec![], ..self })
     }
 
     /// The lines heard until now, of the words that `fits` names; it is set once some do.
     pub fn so_far(&self, ear: &Ear, fits: &mut Option<usize>) -> Option<Lyrics> {
+        if self.unchecked() {
+            let words = self.clone().without_times();
+            return self.moved(&ear.align_so_far(&words.stanzas())?);
+        }
         let own = Some(self).filter(|l| l.untimed());
         let all: Vec<&Lyrics> = own.into_iter().chain(&self.loans).collect();
         // shortcut: three tries keep a slow computer free; the whole song is tried with all.
@@ -96,7 +165,7 @@ impl Lyrics {
     pub fn timed(&self, times: &[(f64, f64)]) -> Lyrics {
         let words = self.lines.iter().filter(|l| !l.text.trim().is_empty());
         let lines = words.zip(times).map(|(l, t)| Line { at: t.0, end: Some(t.1), text: l.text.clone(), words: vec![] }).collect();
-        finish(Lyrics { lines, lang: self.lang.clone(), done: self.done, guess: true, ..Default::default() }, &[])
+        finish(Lyrics { lines, lang: self.lang.clone(), done: self.done, guess: true, checked: true, ..Default::default() }, &[])
     }
 }
 
@@ -108,7 +177,8 @@ fn cached(t: &Track, dir: &Path) -> Option<PathBuf> {
 pub fn fetch(t: &Track, dir: &Path, mut show: impl FnMut(Lyrics)) {
     let file = cached(t, dir);
     let known: Option<Lyrics> = file.as_ref().and_then(|f| serde_json::from_slice(&std::fs::read(f).ok()?).ok());
-    if let Some(l) = known {
+    // Guesses of older versions were worse.
+    if let Some(l) = known.filter(|l| l.checked || !l.guess) {
         return show(l);
     }
     let mut best = find(t, &mut show);
@@ -119,8 +189,10 @@ pub fn fetch(t: &Track, dir: &Path, mut show: impl FnMut(Lyrics)) {
         let (others, lent, mut heard) = std::thread::scope(|s| {
             let lent = s.spawn(|| if none { loans(t) } else { vec![] });
             let heard = s.spawn(|| {
-                let videos = if none { [vec![t.clone()], same_video(t)].concat() } else { vec![] };
-                at_once(videos, written_down).into_iter().filter_map(|(v, l)| Some((v, l?))).collect::<Vec<_>>()
+                let mut videos = if none { same_video(t) } else { vec![] };
+                videos.insert(0, t.clone());
+                videos.retain(|v| net::is_video_id(&v.id));
+                at_once(videos, |v| net::captions(&v.id).unwrap_or_default())
             });
             let others = same_song(t).map(|o| at_once(o.into_iter().take(3).collect(), |o| find(o, &mut |_| ())));
             (others, lent.join().unwrap_or_default(), heard.join().unwrap_or_default())
@@ -137,20 +209,32 @@ pub fn fetch(t: &Track, dir: &Path, mut show: impl FnMut(Lyrics)) {
                 best = Lyrics { done: best.done, ..l };
             }
         }
+        // It now and then takes a song for one in another language and writes nonsense: the language
+        // with the most words is the right one. A few words in an instrumental are a mistake.
+        heard.iter_mut().filter(|(v, h)| h.words.len() < 12.max(v.secs as usize / 4)).for_each(|h| h.1.words.clear());
+        let count = |lang: &str| heard.iter().filter(|h| h.1.lang == lang).map(|h| h.1.words.len()).sum::<usize>();
+        let lang = heard.iter().map(|h| h.1.lang.clone()).max_by_key(|l| count(l)).unwrap_or_default();
+        heard.iter_mut().filter(|h| h.1.lang != lang).for_each(|h| h.1.words.clear());
+        // People write what is sung, YouTube when: together they are right.
+        let mut written: Vec<Lyrics> = if best.lines.is_empty() { lent } else { vec![best.clone()] };
         if best.lines.is_empty() {
-            best.loans = lent;
-            // It now and then takes a song for one in another language and writes nonsense: the
-            // language with the most words is the right one.
-            let count = |lang: &str| heard.iter().filter(|h| h.1.lang == lang).map(|h| h.1.lines.iter().map(|l| l.words.len()).sum::<usize>()).sum::<usize>();
-            let lang = heard.iter().map(|h| h.1.lang.clone()).max_by_key(|l| count(l)).unwrap_or_default();
-            heard.retain(|h| h.1.lang == lang);
-            // The same recording has the right times already.
-            if let Some((_, l)) = heard.iter().find(|h| h.0.id == t.id || h.0.secs.abs_diff(t.secs) <= 1) {
-                best = Lyrics { done: best.done, loans: best.loans, ..l.clone() };
-            }
-            // Full stops mean that it understood the sentences, and give better lines.
-            heard.sort_by_key(|h| std::cmp::Reverse(h.1.lines.iter().filter(|l| l.text.contains(['.', ',', '?'])).count()));
-            best.loans.extend(heard.into_iter().map(|h| h.1.without_times()));
+            written.extend(heard.iter().map(|h| Lyrics { lines: below(&h.1.about), ..Default::default() }).filter(|l| !l.lines.is_empty()));
+        }
+        let mut found: Vec<(bool, f64, Lyrics)> = vec![];
+        for (v, said) in heard.into_iter().filter(|h| !h.1.words.is_empty()) {
+            let (l, sure) = corrected(said, &written);
+            found.push((v.id == t.id, sure, l));
+        }
+        found.sort_by(|a, b| b.1.total_cmp(&a.1));
+        // Only its own video has the right times; another one of the same length may be another take.
+        let here = found.iter().find(|f| f.0 && (best.lines.is_empty() || f.1 > 0.7));
+        if let Some((_, sure, l)) = here {
+            // If much of it is in no written text, those texts may still fit better.
+            let loans = if best.lines.is_empty() && *sure < 0.6 { written } else { vec![] };
+            best = Lyrics { done: best.done, loans, ..l.clone() };
+        } else if best.lines.is_empty() {
+            best.loans = written;
+            best.loans.extend(found.into_iter().map(|f| f.2.without_times()));
         }
     }
     keep(t, dir, &best);
@@ -174,7 +258,8 @@ fn find(t: &Track, show: &mut impl FnMut(Lyrics)) -> Lyrics {
     if let Ok(lines) = &ours
         && timed
     {
-        show(finish(plain(lines), &[]));
+        // Better ones may follow in a moment; the ear waits for those.
+        show(Lyrics { checked: true, ..finish(plain(lines), &[]) });
     }
     // lrclib drops connections now and then.
     let hits = (0..3).find_map(|_| lrclib(t).ok());
@@ -297,7 +382,9 @@ fn loans(t: &Track) -> Vec<Lyrics> {
             };
             let l = Lyrics { lines, done: true, ..Default::default() }.without_times();
             let all = |l: &Lyrics| l.lines.iter().flat_map(|l| words(&l.text)).collect::<Vec<_>>();
-            if !l.lines.is_empty() && out.iter().all(|o| all(o) != all(&l)) {
+            // Some are written with look-alike letters of another alphabet.
+            let mixed = l.lines.iter().flat_map(|l| l.text.split_whitespace()).any(|w| w.chars().any(|c| c.is_ascii_alphabetic()) && w.chars().any(|c| ('\u{400}'..'\u{500}').contains(&c)));
+            if !l.lines.is_empty() && !mixed && out.iter().all(|o| all(o) != all(&l)) {
                 out.push(l);
             }
             if out.len() == before + 5 {
@@ -329,12 +416,143 @@ fn same_video(t: &Track) -> Vec<Track> {
     out
 }
 
-/// The words of a video as YouTube wrote them down by listening.
-fn written_down(t: &Track) -> Option<Lyrics> {
-    net::is_video_id(&t.id).then_some(())?;
-    let (words, lang) = net::captions(&t.id).ok()?;
-    // A few words in an instrumental are a mistake.
-    (words.len() >= 12.max(t.secs as usize / 4)).then(|| Lyrics { lines: phrases(words), lang, done: true, guess: true, ..Default::default() })
+/// The words of a song from the text below its video.
+fn below(about: &str) -> Vec<Line> {
+    let head = |l: &str| {
+        let l = words(l).join(" ");
+        l.len() < 60 && ["sozleri", "sozler", "lyrics", "lyric"].iter().any(|w| l.ends_with(w))
+    };
+    let mut rows = about.lines().map(str::trim).skip_while(|l| !head(l)).skip(1).skip_while(|l| l.is_empty());
+    // Credits, links and tags follow the words.
+    let over = |l: &str| l.contains("http") || l.contains('@') || l.starts_with('#') || l.contains(':');
+    let text: Vec<&str> = rows.by_ref().take_while(|l| !over(l)).take(120).collect();
+    let mut lines = untimed(&text.join("\n"));
+    while lines.last().is_some_and(|l| l.text.is_empty()) {
+        lines.pop();
+    }
+    if lines.len() < 4 { vec![] } else { lines }
+}
+
+/// How much two words or lines without spaces are alike, 1 for the same.
+fn alike(a: &[char], b: &[char]) -> f64 {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut corner = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let cost = (corner + (x != y) as usize).min(row[j] + 1).min(row[j + 1] + 1);
+            corner = row[j + 1];
+            row[j + 1] = cost;
+        }
+    }
+    1.0 - row[b.len()] as f64 / a.len().max(b.len()).max(1) as f64
+}
+
+/// What YouTube heard, spelled the way people wrote it: every stretch that sounds like a written
+/// line becomes that line, in whatever order and however often it is sung. Also says how much of
+/// it was found.
+fn corrected(said: net::Said, written: &[Lyrics]) -> (Lyrics, f64) {
+    let heard: Vec<(f64, String, Vec<char>)> = said.words.into_iter().map(|(at, w)| (at, key(&w).chars().collect(), w)).map(|(at, k, w)| (at, w, k)).collect();
+    let mut lines: Vec<(&str, Vec<char>)> = vec![];
+    let all: Vec<Vec<char>> = written.iter().flat_map(|l| &l.lines).map(|l| key(&l.text).chars().collect()).collect();
+    let usual = |k: &[char]| all.iter().filter(|o| *o == k).count();
+    // Which lines come before a line in some text.
+    let mut before: Vec<Vec<usize>> = vec![];
+    for text in written {
+        let mut last = None;
+        for l in &text.lines {
+            let k: Vec<char> = key(&l.text).chars().collect();
+            if k.len() < 4 {
+                continue;
+            }
+            // Who writes lyrics mistypes too: of almost equal lines, the usual spelling counts.
+            let which = lines.iter().position(|o| o.1 == k || o.1.len().abs_diff(k.len()) < 3 && alike(&o.1, &k) > 0.93).unwrap_or(lines.len());
+            if lines.get(which).is_some_and(|o| usual(&o.1) < usual(&k)) {
+                lines[which] = (&l.text, k.clone());
+            }
+            if which == lines.len() {
+                lines.push((&l.text, k));
+                before.push(vec![]);
+            }
+            let known = &mut before[which];
+            if let Some(l) = last.filter(|l| !known.contains(l)) {
+                known.push(l);
+            }
+            last = Some(which);
+        }
+    }
+    let known: Vec<(Vec<char>, &str)> = lines.iter().flat_map(|l| l.0.split_whitespace()).map(|w| (key(w).chars().collect(), w)).collect();
+    // A word that nobody wrote but that sounds almost like a written one is that one.
+    let spelled = |word: &(f64, String, Vec<char>)| {
+        let like = known.iter().map(|k| (alike(&word.2, &k.0), k.1)).max_by(|a, b| a.0.total_cmp(&b.0));
+        (word.0, like.filter(|l| (0.75..1.0).contains(&l.0)).map_or(word.1.clone(), |l| l.1.to_string()))
+    };
+    // The best way to cut the words heard into written lines and words that are in none, for every
+    // number of words and every line that came last (or none): score, where from, and if by a line.
+    let (n, none) = (heard.len(), lines.len());
+    let after: Vec<usize> = (0..none).map(|l| before.iter().filter(|b| b.contains(&l)).count()).collect();
+    let mut best = vec![vec![(f64::NEG_INFINITY, 0, none, false); none + 1]; n + 1];
+    best[0][none].0 = 0.0;
+    for i in 0..n {
+        for last in 0..=none {
+            if best[i][last].0 >= best[i + 1][last].0 {
+                best[i + 1][last] = (best[i][last].0, i, last, false);
+            }
+        }
+        let top = |a: &(f64, usize), b: &(f64, usize)| a.0.total_cmp(&b.0);
+        let any = (0..=none).map(|l| (best[i][l].0, l)).max_by(top).unwrap_or((0.0, none));
+        // Lines sound alike: the usual order decides. A chorus says little, many lines follow it.
+        let from: Vec<(f64, usize)> = (0..none)
+            .map(|w| before[w].iter().map(|l| (best[i][*l].0 + 0.3 * lines[w].1.len() as f64 / after[*l] as f64, *l)).chain([any]).max_by(top).unwrap_or(any))
+            .collect();
+        let mut piece: Vec<char> = vec![];
+        for j in i..n.min(i + 16) {
+            piece.extend(&heard[j].2);
+            for (which, (_, line)) in lines.iter().enumerate() {
+                if piece.len() * 10 < line.len() * 6 || piece.len() * 6 > line.len() * 10 {
+                    continue;
+                }
+                let like = alike(&piece, line);
+                let score = from[which].0 + (like - 0.5) * line.len() as f64;
+                if like >= 0.6 && score > best[j + 1][which].0 {
+                    best[j + 1][which] = (score, i, from[which].1, true);
+                }
+            }
+        }
+    }
+    let mut cuts = vec![];
+    let (mut at, mut last) = (n, (0..=none).max_by(|a, b| best[n][*a].0.total_cmp(&best[n][*b].0)).unwrap_or(none));
+    while at > 0 {
+        let (_, from, prior, line) = best[at][last];
+        cuts.push((from, at, line.then_some(last)));
+        (at, last) = (from, prior);
+    }
+    cuts.reverse();
+    // A word or two that follow at once, like a repeated "aman", belong to the line before.
+    let leave = |out: &mut Vec<Line>, loose: Vec<(f64, String)>| match out.last_mut() {
+        Some(l) if !loose.is_empty() && loose.len() < 3 && loose[0].0 < l.end.unwrap_or(l.at) + 4.0 => {
+            loose.iter().for_each(|w| l.text += &format!(" {}", w.1));
+            l.end = loose.last().map(|w| w.0 + 1.5);
+        }
+        _ => out.extend(phrases(loose)),
+    };
+    let mut out: Vec<Line> = vec![];
+    let mut loose: Vec<(f64, String)> = vec![];
+    let mut sure = 0;
+    for (from, to, which) in cuts {
+        let Some(which) = which else {
+            loose.push(spelled(&heard[from]));
+            continue;
+        };
+        leave(&mut out, std::mem::take(&mut loose));
+        sure += to - from;
+        let last = heard[to - 1].0;
+        let end = heard.get(to).map_or(last + 1.5, |n| n.0.min(last + 1.5));
+        out.push(Line { at: heard[from].0, end: Some(end), text: lines[which].0.into(), words: vec![] });
+    }
+    leave(&mut out, loose);
+    let times: Vec<(f64, String)> = heard.iter().map(|h| (h.0, h.2.iter().collect())).collect();
+    (finish(Lyrics { lines: out, lang: said.lang, done: true, guess: true, checked: true, ..Default::default() }, &times), sure as f64 / n.max(1) as f64)
 }
 
 /// Lines out of a stream of words: a line ends at a full stop, at a breath or when it is long.
@@ -656,6 +874,46 @@ mod tests {
         assert!(l.unheard() && l.to_read().is_some_and(|l| l.len() == 2));
         assert!(Lyrics::default().to_read().is_none());
         assert!(Lyrics { lines: vec![line(1.0, 2.0, "bir")], ..l }.to_read().is_none());
+    }
+
+    #[test]
+    fn misheard_words_are_put_right() {
+        let words = "bir şarkı mavisalimanı limandır liman aman uyan alim uyan uyan mağusa limanı limandir liman aman baman".split(' ');
+        let said = net::Said { words: words.enumerate().map(|(i, w)| (i as f64, w.to_string())).collect(), lang: "tr".into(), about: String::new() };
+        let written = Lyrics { lines: untimed("Mağusa Limanı\nLimandır liman, aman\n\nUyan Ali'm, uyan uyan"), ..Default::default() };
+        let (l, sure) = corrected(said, &[written]);
+        assert_eq!(l.lines.iter().map(|l| (l.at, l.text.as_str())).collect::<Vec<_>>(), [(0.0, "bir şarkı"), (2.0, "Mağusa Limanı"), (3.0, "Limandır liman, aman"), (6.0, "Uyan Ali'm, uyan uyan"), (10.0, "Mağusa Limanı"), (12.0, "Limandır liman, aman aman")]);
+        assert!(sure > 0.8 && l.lines[3].words[2].0 == 8.0);
+
+        // Halfway between two written lines: the one that belongs here.
+        let words = "gerdanı benli güzel evlerinin önü lal amman yanar da yüreğim gülhandır".split(' ');
+        let said = net::Said { words: words.enumerate().map(|(i, w)| (i as f64, w.to_string())).collect(), ..Default::default() };
+        let written = Lyrics { lines: untimed("Evlerinin önü handır aman\nYanar da yüreğim külhandır\nGerdanı benli güzel\nEvlerinin önü lale aman\nBen kül oldum\nGerdanı benli güzel\nEvlerinin önü mersin aman"), ..Default::default() };
+        assert_eq!(corrected(said, &[written]).0.lines[1].text, "Evlerinin önü handır aman");
+    }
+
+    #[test]
+    fn words_below_a_video_are_found() {
+        let about = "Yeni albüm: http://x\n\nŞarkı Sözleri\nZor bu halim\nElimden bir şey gelmez\n\nBu aşka yerim yoksa\nGidiyorum\n\nSöz-Müzik: Biri\n#ilk";
+        assert_eq!(below(about).iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Zor bu halim", "Elimden bir şey gelmez", "", "Bu aşka yerim yoksa", "Gidiyorum"]);
+        assert!(below("Takip edin\nhttp://x").is_empty());
+    }
+
+    #[test]
+    fn times_of_another_cut_are_moved() {
+        let texts: Vec<Line> = (0..14).map(|i| Line { at: 10.0 + 8.0 * i as f64, end: None, text: format!("satır {i}"), words: vec![(10.5 + 8.0 * i as f64, "x".into())] }).collect();
+        let l = Lyrics { lines: texts, ..Default::default() };
+        let ear = |f: &dyn Fn(f64) -> f64| l.lines.iter().map(|l| (f(l.at), f(l.at) + 2.0)).collect::<Vec<_>>();
+        assert!(l.moved(&ear(&|t| t + 0.3)).is_none());
+        let late = l.moved(&ear(&|t| t + 20.0)).unwrap();
+        assert!((late.lines[3].at - 54.0).abs() < 0.01 && (late.lines[3].words[0].0 - 54.5).abs() < 0.01 && !late.guess);
+        let slow = l.moved(&ear(&|t| t * 1.02 + 1.0)).unwrap();
+        assert!((slow.lines[11].at - 100.96).abs() < 0.1);
+        // Something was added in the middle.
+        let cut = l.moved(&ear(&|t| if t < 55.0 { t } else { t + 30.0 })).unwrap();
+        assert!(cut.lines[0].at == 10.0 && cut.lines[11].at == 128.0);
+        // The ear alone lost its way for a while.
+        assert!(l.moved(&ear(&|t| if (40.0..75.0).contains(&t) { t + t / 6.0 } else { t })).is_none());
     }
 
     #[test]

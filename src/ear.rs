@@ -229,12 +229,17 @@ impl Ear {
     /// One entry per `Some`, in order. Returns `None` when it cannot be done or when the text does
     /// not convincingly fit what is sung (instrumental, wrong lyrics).
     pub fn align(&self, lines: &[Option<&str>]) -> Option<Vec<(f64, f64)>> {
+        Some(self.fit(lines, true)?.1)
+    }
+
+    /// The same, and how much of the song the text explains: of several texts, the most is best.
+    pub fn rate(&self, lines: &[Option<&str>]) -> Option<(f64, Vec<(f64, f64)>)> {
         self.fit(lines, true)
     }
 
     /// The same while the song is still arriving: only the lines that were surely heard already.
     pub fn align_so_far(&self, lines: &[Option<&str>]) -> Option<Vec<(f64, f64)>> {
-        self.fit(lines, false)
+        Some(self.fit(lines, false)?.1)
     }
 
     /// Seconds heard until now.
@@ -242,7 +247,7 @@ impl Ear {
         self.heard.len() as f64 * self.step()
     }
 
-    fn fit(&self, lines: &[Option<&str>], whole: bool) -> Option<Vec<(f64, f64)>> {
+    fn fit(&self, lines: &[Option<&str>], whole: bool) -> Option<(f64, Vec<(f64, f64)>)> {
         let text = Text::new(lines);
         let song = Song::new(&self.heard, 2.0 * self.step())?;
         // Every sound takes at least one frame; near that limit nothing is left to decide.
@@ -258,12 +263,14 @@ impl Ear {
         if !whole && sounds < 60 {
             return None;
         }
+        let mut explains = f64::INFINITY;
         for decoy in [text.backwards(false), text.backwards(true)] {
             let (chain, emission) = song.adapt(&decoy, whole);
-            let gain = (fit - song.starts(&chain, &emission, whole).0) / sounds as f64;
-            if gain.is_nan() || gain < CONVINCED {
+            let gain = fit - song.starts(&chain, &emission, whole).0;
+            if gain.is_nan() || gain / (sounds as f64) < CONVINCED {
                 return None;
             }
+            explains = explains.min(gain);
         }
         let mut times: Vec<(f64, f64)> = Vec::with_capacity(starts.len());
         for (line, start) in starts.iter().enumerate() {
@@ -279,7 +286,7 @@ impl Ear {
             let limit = times.get(i + 1).map_or(f64::INFINITY, |t| t.0);
             times[i].1 = times[i].1.max(times[i].0 + 0.2).min(limit);
         }
-        Some(times)
+        Some((explains, times))
     }
 }
 

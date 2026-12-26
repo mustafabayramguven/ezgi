@@ -339,9 +339,6 @@ fn show(f: &mut Frame, a: &mut App, r: Rect) {
     } else if stage::rest(&a.cues, t).0 > 0.7 {
         write(r.height * 5 / 6, &format!("  {}  ", song_caps(a, &track.title)), Style::new().fg(k.ink).bg(k.strip).bold());
         write(r.height * 5 / 6 + 1, &track.artist, soft);
-        if a.timing {
-            write(r.height * 5 / 6 + 2, tr("sözler dinlenerek zamanlanıyor…", "timing the lyrics by ear…"), soft);
-        }
     } else if let Some(words) = stage::at(&a.cues, t).and_then(|c| c.plain()) {
         write(r.height / 2, &words, bold);
     }

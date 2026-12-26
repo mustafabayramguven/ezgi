@@ -8,7 +8,7 @@ Terminalde YouTube Music, hareketli şarkı sözleriyle.
 
 - **Senin YouTube Music'in.** Ana sayfa kendi sayfan: yeniden dinle, hızlı seçimler, mix'ler, listeler, albümler, sanatçılar, beğeniler ve radyo. Hesap açmadan da çalışır.
 - **Önce sözler.** Kelimeler pencereyi bir afiş gibi doldurur: önce içi boştur, söylendikçe dolar; sesi izleyen şeritlerin ya da kapağın bir rengine bürünen sayfanın üstünde durur. Anlamları da görünür: ateş yanar, kar yağar, yanlarına bir kalp, bir ay ya da kâğıttan bir uçak çizilir. Kimse söylemezken kapak, sesin ortasında plak gibi döner.
-- **Her şarkı.** Bir şarkının sözlerini kimse zamanlamamışsa ezgi şarkıyı dinler ve hangi satırın ne zaman söylendiğini kendisi bulur. Bunun için şarkının inmesini beklemez. Bu kaydın sözünü kimse yazmamışsa başka yorumcuların sözlerini ve YouTube'un şarkının videolarında duyduklarını dener, yalnızca ses doğrularsa sahneye çıkarır.
+- **Her şarkı.** Bir şarkının sözlerini kimse zamanlamamışsa ezgi şarkıyı dinler ve hangi satırın ne zaman söylendiğini kendisi bulur. Bunun için şarkının inmesini beklemez. Bu kaydın sözünü kimse yazmamışsa başka yorumcuların sözlerini ve YouTube'un şarkının videolarında duyduklarını dener, yalnızca ses doğrularsa sahneye çıkarır. Yanlış duyulan kelimeler insanların yazdığıyla düzeltilir. Hazır zamanlar da dinlenerek denetlenir; şarkının başka bir kesimine aitse kaydırılır.
 - **Tek dosya.** mpv, yt-dlp, Python ya da yazı tipi kurmak gerekmez. PipeWire ya da PulseAudio olan her Linux masaüstünde çalışan tek bir programdır.
 - **Hafif.** Sayfa dururken neredeyse hiç, sahne tam hareketteyken tek çekirdeğin onda biri kadar.
 
