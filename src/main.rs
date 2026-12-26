@@ -175,6 +175,8 @@ pub struct App {
 
     covers: HashMap<(String, u32), Option<Arc<RgbImage>>>,
     pub toast: Option<(String, Instant)>,
+    /// Nothing but the lyrics.
+    pub full: bool,
     pub logged_in: bool,
     synced: bool,
     /// The terminal draws 2 by 4 dots in a cell.
@@ -195,7 +197,7 @@ impl App {
             key: 0, upcoming: None, last_key: 0, songs: HashMap::new(), heard: Heard::default(), home: vec![], pages: vec![], home_at: (0, 0),
             query: String::new(), typing: false, results: vec![], searching: false, playlists: vec![], folder: 0, sel: 0,
             lyrics: Lyrics::default(), cues: vec![], timing: false, stage: Default::default(), time_at: Instant::now(), hits: vec![], last_click: None, drag: None, scrub: None,
-            top: 0, page: 1, home_top: 0, home_fit: (1, 1), covers: HashMap::new(), toast: None, logged_in: false, synced: false, octants: false, quit: false,
+            top: 0, page: 1, home_top: 0, home_fit: (1, 1), covers: HashMap::new(), toast: None, full: false, logged_in: false, synced: false, octants: false, quit: false,
         };
         a.st.add(&a.local);
         match a.st.browser.clone() {
@@ -268,6 +270,12 @@ impl App {
     pub fn levels(&self, t: f64) -> Option<[f32; ear::BANDS]> {
         let h = self.heard.lock().unwrap();
         h.1.get((t / h.0.max(0.001)) as usize).copied()
+    }
+
+    /// How loud each of `n` equal parts of the song is, 0 to 1; 0 as well if it was not heard yet.
+    pub fn wave(&self, n: usize) -> Vec<f32> {
+        let h = self.heard.lock().unwrap();
+        wave(&h.1, h.0, self.dur, n)
     }
 
     /// The cover if it is here; asks for it otherwise.
@@ -763,7 +771,24 @@ impl App {
                 self.typing = true;
                 self.query.clear();
             }
+            KeyCode::Esc if self.full => (self.full, self.toast) = (false, None),
             KeyCode::Esc | KeyCode::Backspace => self.back(),
+            KeyCode::Char('f') => {
+                self.full = !self.full;
+                self.toast = None;
+                if self.full {
+                    self.go(View::Playing);
+                    self.say(tr("Geri dönmek için f", "f to go back"));
+                }
+            }
+            KeyCode::Char('m') => {
+                self.st.hide_menu = !self.st.hide_menu;
+                self.save();
+            }
+            KeyCode::Char('h') => {
+                self.st.hide_keys = !self.st.hide_keys;
+                self.save();
+            }
             KeyCode::Char(' ') if self.current().is_some() => {
                 self.time = self.clock();
                 self.time_at = Instant::now();
@@ -789,7 +814,12 @@ impl App {
             }
             KeyCode::Char('s') => {
                 // From any other page it opens the stage; a switch nobody sees would only confuse.
-                self.st.list_lyrics = self.view == View::Playing && !self.st.list_lyrics;
+                (self.st.plain_lyrics, self.st.list_lyrics) = match (self.st.plain_lyrics, self.st.list_lyrics) {
+                    (plain, list) if self.view != View::Playing => (plain && !list, false),
+                    (_, true) => (false, false),
+                    (false, _) => (true, false),
+                    (true, _) => (true, true),
+                };
                 self.go(View::Playing);
                 self.save();
             }
@@ -1035,6 +1065,20 @@ impl App {
     }
 }
 
+/// Loudness of `n` equal parts of a song of `dur` seconds, from its quietest to its loudest part.
+/// `levels`: decibels of every band, one set per `step` seconds.
+fn wave(levels: &[[f32; ear::BANDS]], step: f64, dur: f64, n: usize) -> Vec<f32> {
+    let at = |i: usize| ((i as f64 / n as f64 * dur / step.max(0.001)) as usize).min(levels.len());
+    let loud = |l: &[f32; ear::BANDS]| l.iter().map(|db| 10f32.powf(db / 20.0)).sum::<f32>();
+    let parts: Vec<f32> = (0..n).map(|i| &levels[at(i)..at(i + 1).max(at(i))]).map(|p| p.iter().map(loud).sum::<f32>() / p.len().max(1) as f32).collect();
+    let most = parts.iter().copied().fold(1e-6, f32::max);
+    // Most songs are loud all the time: only the difference tells verse from chorus.
+    let mut heard: Vec<f32> = parts.iter().copied().filter(|p| *p > 0.0).collect();
+    heard.sort_by(f32::total_cmp);
+    let least = heard.get(heard.len() / 12).map_or(0.0, |l| l * 0.9);
+    parts.into_iter().map(|p| ((p - least) / (most - least)).clamp(0.0, 1.0)).collect()
+}
+
 // ---------- Start ----------
 
 fn load(dir: &Path) -> Result<State> {
@@ -1192,6 +1236,17 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_wave_is_as_long_as_the_song_not_as_what_was_heard() {
+        use crate::wave;
+        // Ten seconds of twenty heard: quiet, then loud.
+        let levels: Vec<_> = (0..100).map(|i| [if i < 50 { -40.0 } else { -20.0 }; crate::ear::BANDS]).collect();
+        let w = wave(&levels, 0.1, 20.0, 4);
+        assert!(w[0] < 0.05 && w[1] == 1.0 && w[2] == 0.0 && w[3] == 0.0, "{w:?}");
+        assert_eq!(wave(&[], 0.0, 0.0, 3), [0.0; 3]);
+        assert!(wave(&levels, 0.1, 5.0, 0).is_empty());
+    }
+
     #[test]
     fn knows_terminals_with_octants() {
         assert!(super::draws_octants("\x1bP>|foot(1.28.0)\x1b\\\x1b[?62c"));

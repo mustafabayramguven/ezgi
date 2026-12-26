@@ -44,7 +44,9 @@ It looks best in a terminal with true colour. foot, kitty and Ghostty draw the f
 | `,` `.` | 10 seconds back or forward |
 | `+` `-` | volume |
 | `b` `a` | like, add to queue |
-| `s` | open the lyric stage; there, switch between stage and list |
+| `s` | open the lyric stage; there, switch the style: poster, flat, list |
+| `f` | nothing but the lyrics |
+| `m` `h` | hide or show the menu, the line of keys |
 | `[` `]` | shift the lyrics by 0.1 s, remembered for the song |
 | `g` | finer or larger dots |
 | `q` | quit |

@@ -7,7 +7,7 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
@@ -30,8 +30,10 @@ pub fn draw(f: &mut Frame, a: &mut App) {
     a.stage.tint(cover.as_deref(), &art);
     let k = a.stage.inks();
     f.render_widget(Block::new().style(Style::new().fg(k.paper).bg(k.ground)), f.area());
-    let [top, bar] = Layout::vertical([Constraint::Min(0), Constraint::Length(if f.area().height < 16 { 4 } else { 5 })]).areas(f.area());
-    let side_w = if top.width < 70 { 0 } else { 20 };
+    // Three rows for the player and one for the keys, if they are wanted and there is room.
+    let keys = !a.st.hide_keys && f.area().height >= 16;
+    let [top, bar] = Layout::vertical([Constraint::Min(0), Constraint::Length(if a.full { 0 } else { 3 + keys as u16 })]).areas(f.area());
+    let side_w = if top.width < 70 || a.st.hide_menu || a.full { 0 } else { 20 };
     let [side, main] = Layout::horizontal([Constraint::Length(side_w), Constraint::Min(0)]).areas(top);
     sidebar(f, a, side);
     let whole = main;
@@ -43,7 +45,11 @@ pub fn draw(f: &mut Frame, a: &mut App) {
         Face::Folders => folders(f, a, main),
         Face::Songs => list(f, a, main),
     }
-    player(f, a, bar);
+    if !a.full {
+        player(f, a, bar);
+    } else if let Some((s, _)) = &a.toast {
+        f.render_widget(Line::from(format!(" {s} ").fg(k.ink).bg(k.strip).bold()), Rect { y: top.bottom().saturating_sub(1), height: 1, ..top }.intersection(top));
+    }
 }
 
 /// In capitals, for text in the language of the interface.
@@ -314,6 +320,7 @@ fn show(f: &mut Frame, a: &mut App, r: Rect) {
     let t = if track.is_some() { a.lyric_clock() } else { 0.0 };
     let db = a.levels(a.clock());
     let coarse = a.coarse();
+    a.stage.plain = a.st.plain_lyrics;
     a.stage.draw(f.buffer_mut(), r, t, &a.cues, db, cover.as_deref(), &art, coarse);
     let mut write = |row: u16, s: &str, style: Style| {
         let wide = (Line::from(s).width() as u16).min(r.width);
@@ -349,84 +356,114 @@ fn song_caps(a: &App, s: &str) -> String {
     upper(s, a.lyrics.lang == "tr" || s.contains(['ğ', 'ı', 'ş', 'İ', 'Ğ', 'Ş']))
 }
 
-/// A strip that fills up with the song, like those under the lyrics, and buttons below it.
+/// Eighths of a cell, from the bottom.
+const PART: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+/// All in one row: buttons, the song as a strip that fills up, the volume and switches.
 fn player(f: &mut Frame, a: &mut App, r: Rect) {
     let k = a.stage.inks();
     let mut hits = vec![];
-    let row = |n: u16| Rect::new(r.x + 1, r.y + n, r.width.saturating_sub(2), 1).intersection(r);
-    let mut keys_from = 0;
-    if let Some(t) = a.current().cloned() {
-        let line = row(1);
-        let time = a.scrub.unwrap_or_else(|| a.clock());
-        let ratio = if a.dur > 0.0 { (time / a.dur).clamp(0.0, 1.0) } else { 0.0 };
-        let done = (ratio * line.width as f64).round() as u16;
-        strip(f.buffer_mut(), line, done, k.strip, k.empty, true);
-        hits.push((Rect { y: r.y, height: 3, ..line }.intersection(r), Hit::Seek));
-        // Ink where the strip is there, paper where it is still to come.
-        let end = clock(a.dur);
-        let left = format!("{}   {}", clock(time), song_caps(a, &t.title));
-        let room = line.width.saturating_sub(end.len() as u16 + 4);
-        let mut write = |at: Rect, s: &str, bold: bool| {
-            let was: Vec<_> = (0..at.width).map(|x| f.buffer_mut()[(at.x + x, at.y)].clone()).collect();
-            f.render_widget(Line::from(s), at);
-            for x in 0..at.width {
-                let c = &mut f.buffer_mut()[(at.x + x, at.y)];
-                let on = at.x + x - line.x < done;
-                if c.symbol() == " " {
-                    *c = was[x as usize].clone();
-                    continue;
-                }
-                c.set_fg(if on { k.ink } else { k.paper }).set_bg(if on { k.strip } else { k.empty });
-                if bold {
-                    c.modifier.insert(Modifier::BOLD);
-                }
-            }
-        };
-        let wide = (Line::from(left.as_str()).width() as u16).min(room);
-        write(Rect::new(line.x + 2, line.y, wide, 1).intersection(line), &left, true);
-        write(Rect::new(line.x + 5 + wide, line.y, room.saturating_sub(wide + 5), 1).intersection(line), &t.artist, false);
-        write(Rect::new((line.right()).saturating_sub(end.len() as u16 + 2), line.y, end.len() as u16, 1).intersection(line), &end, true);
-
-        let liked = a.st.liked.contains(&t.id);
-        let state = if a.loading { "◌" } else if a.paused { "▶" } else { "‖" };
-        let parts: Vec<(Span, Option<Hit>)> = vec![
-            (" |◀ ".fg(k.paper).bg(k.empty).bold(), Some(Hit::Key(KeyCode::Char('p')))),
-            (format!("   {state}   ").fg(k.ink).bg(k.other).bold(), Some(Hit::Key(KeyCode::Char(' ')))),
-            (" ▶| ".fg(k.paper).bg(k.empty).bold(), Some(Hit::Key(KeyCode::Char('n')))),
-            (if liked { "  ♥  ".fg(k.strip) } else { "  ♡  ".fg(k.paper) }, Some(Hit::LikeCurrent)),
-        ];
-        keys_from = parts.iter().map(|p| p.0.width() as u16).sum::<u16>() + 1;
-        let low = row(3);
-        buttons(f, &mut hits, low, parts);
-        // The volume is a strip too.
-        let level = Rect::new(low.right().saturating_sub(12), low.y, 12, 1).intersection(low);
-        let full = (a.st.volume as f64 / 100.0 * level.width as f64).round() as u16;
-        strip(f.buffer_mut(), level, full, k.strip, k.empty, false);
-        let text = format!("{} {}", tr("SES", "VOL"), a.st.volume);
-        for (i, ch) in text.chars().enumerate().take(level.width.saturating_sub(1) as usize) {
-            let on = i as u16 + 1 < full;
-            if ch != ' ' {
-                f.buffer_mut()[(level.x + 1 + i as u16, level.y)].set_char(ch).set_style(Style::new().fg(if on { k.ink } else { k.paper }).bg(if on { k.strip } else { k.empty }).bold());
-            }
+    let line = Rect::new(r.x + 1, r.y + 1, r.width.saturating_sub(2), 1).intersection(r);
+    let key = |c: char| Hit::Key(KeyCode::Char(c));
+    let track = a.current().cloned();
+    let state = if a.loading { "◌" } else if a.paused || track.is_none() { "▶" } else { "‖" };
+    let heart = if track.as_ref().is_some_and(|t| a.st.liked.contains(&t.id)) { " ♥ " } else { " ♡ " };
+    let style = match (a.st.list_lyrics, a.st.plain_lyrics) {
+        (true, _) => tr("LİSTE", "LIST"),
+        (_, true) => tr("DÜZ", "FLAT"),
+        _ => tr("AFİŞ", "POSTER"),
+    };
+    let style = format!("{style:^8}");
+    // What does not fit is left out; every one of these has a key as well.
+    let wide = line.width;
+    let left = [("≡", " ≡ ", k.strip, k.empty, key('m')), ("p", " |◀ ", k.paper, k.empty, key('p')), (" ", &*format!("  {state}  "), k.ink, k.other, key(' ')), ("n", " ▶| ", k.paper, k.empty, key('n'))];
+    let right = [("l", heart, k.strip, k.empty, Hit::LikeCurrent, 40), ("v", "            ", k.paper, k.empty, Hit::Volume, 64), ("s", &*style, k.ink, k.other, key('s'), 84), ("h", " ? ", k.strip, k.empty, key('h'), 84)];
+    let mut tile = |x: u16, text: &str, fg: Color, bg: Color, hit: Hit| {
+        let at = Rect::new(x, line.y, Line::from(text).width() as u16, 1).intersection(line);
+        strip(f.buffer_mut(), at, at.width, bg, bg, true);
+        f.render_widget(Line::from(text.fg(fg).bg(bg).bold()), at);
+        hits.push((Rect { y: r.y, height: 3, ..at }.intersection(r), hit));
+        at
+    };
+    let mut x = line.x;
+    for (id, text, fg, bg, hit) in left {
+        if id != "≡" || r.width >= 70 {
+            x = tile(x, text, fg, bg, hit).right();
         }
-        hits.push((level, Hit::Volume));
     }
-    // Keys on a line of their own; a low window has none for them.
-    let help = if r.height > 4 { row(4) } else { Rect { width: 0, ..row(3) } };
+    let mut end = line.right();
+    let mut level = None;
+    for (id, text, fg, bg, hit, _) in right.into_iter().rev().filter(|b| wide >= b.5) {
+        let at = tile(end.saturating_sub(Line::from(text).width() as u16), text, fg, bg, hit);
+        if id == "v" {
+            level = Some(at);
+        }
+        end = at.x;
+    }
+    if let Some(at) = level {
+        // The volume is a strip too.
+        let full = (a.st.volume as f64 / 100.0 * at.width as f64).round() as u16;
+        strip(f.buffer_mut(), at, full, k.strip, k.empty, true);
+        ink(f.buffer_mut(), Rect { x: at.x + 1, width: at.width.saturating_sub(1), ..at }, &format!("{} {}", tr("SES", "VOL"), a.st.volume), (at.x + full, &k), true);
+    }
+    // The song: its edges are as far apart as it is loud there.
+    let song = Rect::new(x + 1, line.y, end.saturating_sub(x + 2), 1).intersection(line);
+    let time = a.scrub.unwrap_or_else(|| a.clock());
+    let ratio = if a.dur > 0.0 && track.is_some() { (time / a.dur).clamp(0.0, 1.0) } else { 0.0 };
+    let done = (ratio * song.width as f64).round() as u16;
+    for (i, loud) in a.wave(song.width as usize).into_iter().enumerate() {
+        let i = i as u16;
+        let color = if i < done { k.strip } else { k.empty };
+        let tall = 1 + (loud * 6.99) as usize;
+        let buf = f.buffer_mut();
+        buf[(song.x + i, song.y)].set_char(' ').set_bg(color);
+        if let Some(c) = buf.cell_mut((song.x + i, song.y - 1)) {
+            c.set_char(PART[tall]).set_fg(color).set_bg(k.ground);
+        }
+        if let Some(c) = buf.cell_mut((song.x + i, song.y + 1)).filter(|_| r.height > 2) {
+            c.set_char(PART[8 - tall]).set_fg(k.ground).set_bg(color);
+        }
+    }
+    let edge = (song.x + done, &k);
+    let inner = Rect { x: song.x + 1, width: song.width.saturating_sub(2), ..song };
     if let Some((s, _)) = &a.toast {
-        let low = row(3);
-        let at = Rect::new(low.x + keys_from, low.y, low.width.saturating_sub(keys_from + 13), 1).intersection(low);
-        f.render_widget(Line::from(format!(" {s} ").fg(k.ink).bg(k.other).bold()), at);
+        ink(f.buffer_mut(), inner, s, edge, true);
+    } else if let Some(t) = track {
+        hits.push((Rect { y: r.y, height: 3, ..song }.intersection(r), Hit::Seek));
+        let total = clock(a.dur);
+        let room = inner.width.saturating_sub(total.len() as u16 + 2);
+        let name = format!("{}   {}", clock(time), song_caps(a, &t.title));
+        let wide = (Line::from(name.as_str()).width() as u16).min(room);
+        ink(f.buffer_mut(), Rect { width: wide, ..inner }, &name, edge, true);
+        ink(f.buffer_mut(), Rect { x: inner.x + wide + 3, width: room.saturating_sub(wide + 3), ..inner }, &t.artist, edge, false);
+        ink(f.buffer_mut(), Rect { x: inner.right().saturating_sub(total.len() as u16), width: total.len() as u16, ..inner }.intersection(inner), &total, edge, true);
     }
-    let keys = [("⏎", tr("çal", "play"), KeyCode::Enter), ("b", tr("beğen", "like"), KeyCode::Char('b')), ("a", tr("sıraya ekle", "queue"), KeyCode::Char('a')), ("/", tr("ara", "search"), KeyCode::Char('/')), ("s", if a.view == View::Playing && !a.st.list_lyrics { tr("söz listesi", "lyric list") } else { tr("söz sahnesi", "lyric stage") }, KeyCode::Char('s')), ("[", "", KeyCode::Char('[')), ("]", tr("söz kaydır", "shift lyrics"), KeyCode::Char(']')), (",", "", KeyCode::Char(',')), (".", tr("sar", "seek"), KeyCode::Char('.')), ("␣", tr("duraklat", "pause"), KeyCode::Char(' ')), ("q", tr("çık", "quit"), KeyCode::Char('q'))];
+    let help = Rect::new(r.x + 1, r.y + 3, r.width.saturating_sub(2), 1).intersection(r);
+    let keys = [("⏎", tr("çal", "play"), KeyCode::Enter), ("b", tr("beğen", "like"), KeyCode::Char('b')), ("a", tr("sıraya ekle", "queue"), KeyCode::Char('a')), ("/", tr("ara", "search"), KeyCode::Char('/')), ("s", if a.view == View::Playing { tr("söz stili", "lyric style") } else { tr("sözler", "lyrics") }, KeyCode::Char('s')), ("[", "", KeyCode::Char('[')), ("]", tr("söz kaydır", "shift lyrics"), KeyCode::Char(']')), (",", "", KeyCode::Char(',')), (".", tr("sar", "seek"), KeyCode::Char('.')), ("f", tr("tam ekran", "full"), KeyCode::Char('f')), ("m", tr("menü", "menu"), KeyCode::Char('m')), ("h", tr("gizle", "hide"), KeyCode::Char('h')), ("q", tr("çık", "quit"), KeyCode::Char('q'))];
     let parts = keys.into_iter().flat_map(|(key, what, code)| [(key.fg(k.strip).bold(), Some(Hit::Key(code))), (if what.is_empty() { " ".into() } else { format!(" {what}   ").fg(k.dim) }, Some(Hit::Key(code)))]).collect();
     buttons(f, &mut hits, help, parts);
     a.hits.extend(hits);
 }
 
+/// Write on a strip: ink on the full part, which ends at column `edge.0`, paper on the rest.
+fn ink(buf: &mut Buffer, at: Rect, s: &str, edge: (u16, &stage::Inks), bold: bool) {
+    let at = at.intersection(buf.area);
+    if at.is_empty() {
+        return;
+    }
+    buf.set_stringn(at.x, at.y, s, at.width as usize, if bold { Style::new().bold() } else { Style::new() });
+    for x in at.x..at.right() {
+        buf[(x, at.y)].set_fg(if x < edge.0 { edge.1.ink } else { edge.1.paper });
+    }
+}
+
 fn buttons(f: &mut Frame, hits: &mut Vec<(Rect, Hit)>, r: Rect, parts: Vec<(Span, Option<Hit>)>) {
     let mut x = r.x;
     for (s, hit) in parts {
+        // Nothing is cut in half; the spaces after a word do not count.
+        if x + Line::from(s.content.trim_end()).width() as u16 > r.right() {
+            break;
+        }
         let here = Rect::new(x, r.y, s.width() as u16, 1).intersection(r);
         x += s.width() as u16;
         hits.extend(hit.map(|h| (here, h)));

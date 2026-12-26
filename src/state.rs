@@ -46,6 +46,10 @@ pub struct State {
     pub lang: Option<String>,
     /// Lyrics as a scrolling list instead of the stage.
     pub list_lyrics: bool,
+    /// The stage without slopes, steps and huge words.
+    pub plain_lyrics: bool,
+    pub hide_menu: bool,
+    pub hide_keys: bool,
     /// Coarse or fine picture; None: whatever this terminal can draw.
     pub coarse: Option<bool>,
     /// Seconds the lyrics of a song were moved by hand.
@@ -54,7 +58,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { tracks: HashMap::new(), plays: vec![], liked: vec![], remote_likes: HashSet::new(), browser: None, volume: 80, lang: None, list_lyrics: false, coarse: None, offsets: HashMap::new() }
+        State { tracks: HashMap::new(), plays: vec![], liked: vec![], remote_likes: HashSet::new(), browser: None, volume: 80, lang: None, list_lyrics: false, plain_lyrics: false, hide_menu: false, hide_keys: false, coarse: None, offsets: HashMap::new() }
     }
 }
 
