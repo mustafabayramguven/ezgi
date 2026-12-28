@@ -9,7 +9,7 @@ description: YouTube Music in the terminal, with lyrics that move
 homepage: https://github.com/shabyous/ezgi
 license: MIT
 contents:
-  - { src: "${BIN}", dst: /usr/bin/ezgi, file_info: { mode: 0755 } }
+  - { src: AppDir/usr/bin/ezgi, dst: /usr/bin/ezgi, file_info: { mode: 0755 } }
   - { src: paket/ezgi.desktop, dst: /usr/share/applications/ezgi.desktop }
   - { src: paket/ezgi.svg, dst: /usr/share/icons/hicolor/scalable/apps/ezgi.svg }
   - { src: LICENSE, dst: /usr/share/licenses/ezgi/LICENSE }
