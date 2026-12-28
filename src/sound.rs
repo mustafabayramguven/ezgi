@@ -337,15 +337,17 @@ impl Remote {
 pub enum Event {
     /// Song `key` is at `t` seconds at the speakers.
     Time { key: u64, t: f64, playing: bool },
-    Ended,
-    Failed(String),
+    /// Which song it was about.
+    Ended(u64),
+    Failed(u64, String),
 }
 
 enum Order {
     Play(u64, Box<Input>),
     Next(Option<(u64, Box<Input>)>),
     Pause(bool),
-    Seek(f64),
+    /// In this song.
+    Seek(u64, f64),
     Volume(i64),
     Stop,
 }
@@ -360,7 +362,7 @@ impl Player {
         let (wake, woken) = UnixStream::pair()?;
         woken.set_nonblocking(true)?;
         let (tx, rx) = channel();
-        std::thread::spawn(move || Deck { rx, out, woken, server: None, cur: None, next: None, paused: false, volume, sent: 0, marks: VecDeque::new(), draining: false }.run());
+        std::thread::spawn(move || Deck { rx, out, woken, server: None, cur: None, next: None, paused: false, volume, key: 0, sent: 0, marks: VecDeque::new(), draining: false }.run());
         Ok(Player { tx, wake })
     }
 
@@ -379,8 +381,8 @@ impl Player {
     pub fn pause(&mut self, on: bool) {
         self.order(Order::Pause(on));
     }
-    pub fn seek(&mut self, t: f64) {
-        self.order(Order::Seek(t));
+    pub fn seek(&mut self, key: u64, t: f64) {
+        self.order(Order::Seek(key, t));
     }
     pub fn volume(&mut self, v: i64) {
         self.order(Order::Volume(v));
@@ -409,7 +411,8 @@ impl Server {
         let mut sock = BufReader::new(UnixStream::connect(path).context(tr("ses sunucusuna bağlanılamadı", "could not connect to the sound server"))?);
         sock.get_ref().set_read_timeout(Some(Duration::from_secs(5)))?;
         sock.get_ref().set_write_timeout(Some(Duration::from_secs(5)))?;
-        let cookie = pulseaudio::cookie_path_from_env().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+        // Computers that only ever had PipeWire may lack the file; the length is checked all the same.
+        let cookie = pulseaudio::cookie_path_from_env().and_then(|p| std::fs::read(p).ok()).filter(|c| c.len() == 256).unwrap_or_else(|| vec![0; 256]);
         pa::write_command_message(sock.get_mut(), 0, &Command::Auth(pa::AuthParams { version: pa::MAX_VERSION, supports_shm: false, supports_memfd: false, cookie }), pa::MAX_VERSION)?;
         let version = pa::read_reply_message::<pa::AuthReply>(&mut sock, pa::MAX_VERSION)?.1.version.min(pa::MAX_VERSION);
         let name = |s: &str| CString::new(s).unwrap_or_default();
@@ -466,6 +469,8 @@ struct Deck {
     next: Option<(u64, Box<Input>)>,
     paused: bool,
     volume: i64,
+    /// The song that plays or played last.
+    key: u64,
     /// Bytes handed to the server so far, and which song and second started at which byte.
     sent: u64,
     marks: VecDeque<(u64, u64, f64)>,
@@ -501,7 +506,7 @@ impl Deck {
         self.server = None;
         self.cur = None;
         self.next = None;
-        self.say(Event::Failed(e.to_string()));
+        self.say(Event::Failed(self.key, e.to_string()));
     }
 
     /// Everything handed over but not played yet is thrown away.
@@ -538,8 +543,9 @@ impl Deck {
                 if self.draining || self.server.as_ref().is_some_and(|s| s.rate != input.rate) {
                     self.server = None;
                 }
+                // `next` stays: it may have been ready before this one.
+                self.key = key;
                 self.flush()?;
-                self.next = None;
                 self.paused = false;
                 if self.server.is_none() {
                     self.server = Some(Server::new(input.rate, self.volume)?);
@@ -554,12 +560,15 @@ impl Deck {
                 self.paused = on;
                 self.cork()?;
             }
-            Order::Seek(t) => {
-                // The next song may already be on its way out of here.
-                let Some((_, i)) = &mut self.cur else { return Ok(()) };
+            Order::Seek(key, t) => {
+                // The next song may already be on its way out of here: too late then.
+                let Some((_, i)) = self.cur.as_mut().filter(|c| c.0 == key) else { return Ok(()) };
                 i.seek(t)?;
                 if self.draining {
                     self.server = Some(Server::new(i.rate, self.volume)?);
+                    if self.paused {
+                        self.cork()?;
+                    }
                 }
                 self.flush()?;
                 self.mark();
@@ -610,6 +619,7 @@ impl Deck {
                 Step::End => {
                     if self.next.as_ref().is_some_and(|n| n.1.rate == s.rate) {
                         self.cur = self.next.take();
+                        self.key = self.cur.as_ref().map_or(self.key, |c| c.0);
                         self.marks.push_back((self.sent, self.cur.as_ref().map_or(0, |c| c.0), 0.0));
                     } else {
                         let c = s.channel;
@@ -665,7 +675,7 @@ impl Deck {
             }
             Command::Reply if seq == DRAINED && self.draining => {
                 self.cur = None;
-                self.say(Event::Ended);
+                self.say(Event::Ended(self.key));
             }
             Command::Started(_) | Command::Underflow(_) => s.ask_time()?,
             Command::PlaybackStreamKilled(_) => bail!("{}", tr("ses sunucusu sesi kapattı", "the sound server closed the stream")),
@@ -767,14 +777,14 @@ mod tests {
         while start.elapsed() < Duration::from_secs(14) {
             match rx.recv_timeout(Duration::from_millis(20)) {
                 Ok(Msg::Sound(Event::Time { key, t, playing })) => told.push((Instant::now(), key, t, playing)),
-                Ok(Msg::Sound(Event::Ended)) => break,
+                Ok(Msg::Sound(Event::Ended(_))) => break,
                 _ => {}
             }
             if plan.peek().is_some_and(|p| start.elapsed().as_secs_f64() > p.0) {
                 match plan.next().unwrap().1 {
                     0 => p.pause(true),
                     1 => p.pause(false),
-                    _ => p.seek(6.4),
+                    _ => p.seek(1, 6.4),
                 }
             }
         }

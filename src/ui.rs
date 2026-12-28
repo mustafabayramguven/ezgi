@@ -1,5 +1,6 @@
 //! Everything around the lyrics, made of the same things as they are: poster letters, strips of
 //! the cover's colours and dark ink.
+use crate::feel::Kind;
 use crate::stage::upper;
 use crate::{App, Face, Hit, VIEWS, View, stage, tr};
 use image::RgbImage;
@@ -30,14 +31,11 @@ pub fn draw(f: &mut Frame, a: &mut App) {
     a.stage.tint(cover.as_deref(), &art);
     let k = a.stage.inks();
     f.render_widget(Block::new().style(Style::new().fg(k.paper).bg(k.ground)), f.area());
-    // Three rows for the player and one for the keys, if they are wanted and there is room.
+    // One row for the player with the shape of the song above it, and one for the keys, if they
+    // are wanted and there is room.
     let keys = !a.st.hide_keys && f.area().height >= 16;
-    let [top, bar] = Layout::vertical([Constraint::Min(0), Constraint::Length(if a.full { 0 } else { 3 + keys as u16 })]).areas(f.area());
-    let side_w = if top.width < 70 || a.st.hide_menu || a.full { 0 } else { 20 };
-    let [side, main] = Layout::horizontal([Constraint::Length(side_w), Constraint::Min(0)]).areas(top);
-    sidebar(f, a, side);
-    let whole = main;
-    let main = main.inner(ratatui::layout::Margin::new(2, 1));
+    let [whole, bar] = Layout::vertical([Constraint::Min(0), Constraint::Length(if a.full { 0 } else { 2 + keys as u16 })]).areas(f.area());
+    let main = whole.inner(ratatui::layout::Margin::new(2, 1));
     match a.face() {
         Face::Player if a.on_stage() => show(f, a, whole),
         Face::Player => playing(f, a, main),
@@ -48,7 +46,7 @@ pub fn draw(f: &mut Frame, a: &mut App) {
     if !a.full {
         player(f, a, bar);
     } else if let Some((s, _)) = &a.toast {
-        f.render_widget(Line::from(format!(" {s} ").fg(k.ink).bg(k.strip).bold()), Rect { y: top.bottom().saturating_sub(1), height: 1, ..top }.intersection(top));
+        f.render_widget(Line::from(format!(" {s} ").fg(k.ink).bg(k.strip).bold()), Rect { y: whole.bottom().saturating_sub(1), height: 1, ..whole }.intersection(whole));
     }
 }
 
@@ -73,36 +71,6 @@ fn strip(buf: &mut Buffer, r: Rect, done: u16, on: Color, off: Color, tall: bool
             put(Some(r.y + 1), '▀');
         }
     }
-}
-
-fn sidebar(f: &mut Frame, a: &mut App, r: Rect) {
-    if r.width == 0 {
-        return;
-    }
-    let k = a.stage.inks();
-    let names = [tr("Şimdi Dinle", "Listen now"), tr("Ara", "Search"), tr("Çalan", "Playing"), tr("Sıradaki", "Queue"), tr("Kitaplık", "Library")];
-    let roomy = r.height >= 21;
-    let mut y = r.y + 1;
-    let coarse = a.coarse();
-    if roomy && a.stage.headline(f.buffer_mut(), Rect::new(r.x + 2, y, r.width - 4, 6), "EZGİ", k.strip, k.ground, false, false, coarse) {
-        y += 7;
-    } else {
-        f.render_widget(Line::from("EZGİ".fg(k.strip).bold()), Rect::new(r.x + 2, y, r.width - 2, 1).intersection(r));
-        y += 2;
-    }
-    let step = if roomy { 2 } else { 1 };
-    for (i, (v, name)) in VIEWS.iter().zip(names).enumerate() {
-        let row = Rect::new(r.x + 1, y + i as u16 * step, r.width - 3, 1).intersection(r);
-        a.hits.push((row, Hit::View(*v)));
-        let on = *v == a.view;
-        if on && row.height > 0 {
-            strip(f.buffer_mut(), row, row.width, k.strip, k.strip, roomy);
-        }
-        let (number, text) = if on { (k.ink, k.ink) } else { (k.strip, k.paper) };
-        f.render_widget(Line::from(vec![format!(" {}  ", i + 1).fg(number).bold(), caps(name).fg(text).bold()]), row);
-    }
-    let foot = Rect::new(r.x + 2, y + 5 * step + 1, r.width - 2, 1).intersection(r);
-    f.render_widget(Line::from(if a.logged_in { "● YOUTUBE MUSIC" } else { tr("○ ezgi giris", "○ ezgi login") }.fg(k.dim)), foot);
 }
 
 /// The name of a page, big if there is room, and a word on what can be done. Gives what is left.
@@ -194,7 +162,20 @@ fn home(f: &mut Frame, a: &mut App, mut r: Rect) {
 
 fn folders(f: &mut Frame, a: &mut App, r: Rect) {
     let k = a.stage.inks();
-    let r = title(f, a, r, &caps(tr("Kitaplık", "Library")), "", false);
+    let hint = match (a.logged_in, a.synced) {
+        _ if a.connecting => tr("oturum aranıyor…", "looking for a session…").into(),
+        (false, _) => tr("tarayıcındaki YouTube Music oturumuyla bağlan", "connect with the YouTube Music session of your browser").into(),
+        (true, s) => {
+            let how = match s {
+                _ if a.syncing => tr("eşitleniyor…", "syncing…").into(),
+                Some((_, false)) | None => tr("eşitlenemedi, yeniden denenecek", "could not sync, will try again").into(),
+                Some((at, _)) if at.elapsed().as_secs() < 60 => tr("az önce eşitlendi", "synced just now").into(),
+                Some((at, _)) => format!("{} {}", at.elapsed().as_secs() / 60, tr("dk önce eşitlendi", "min since the last sync")),
+            };
+            format!("{} · {how}", a.st.account.as_deref().unwrap_or("YouTube Music"))
+        }
+    };
+    let r = title(f, a, r, &caps(tr("Kitaplık", "Library")), &hint, false);
     let names = a.folders();
     let step = if names.len() * 2 <= r.height as usize { 2 } else { 1 };
     a.page = r.height as usize / step;
@@ -226,17 +207,19 @@ fn list(f: &mut Frame, a: &mut App, r: Rect) {
     let head = Rect::new(r.x, r.y, r.width, body.y - r.y).intersection(r);
     let key = if a.open().is_some() { Some(KeyCode::Esc) } else { (a.view == View::Search).then_some(KeyCode::Char('/')) };
     a.hits.extend(key.map(|k| (head, Hit::Key(k))));
-    let tracks = a.tracks();
-    if tracks.is_empty() {
+    let count = a.tracks().len();
+    if count == 0 {
         f.render_widget(Paragraph::new(if a.view == View::Search { "" } else { tr("Burada henüz bir şey yok.", "Nothing here yet.") }).fg(k.dim), body);
         return;
     }
     let h = body.height as usize;
     a.page = h;
-    follow(&mut a.top, a.sel, tracks.len(), h);
+    follow(&mut a.top, a.sel, count, h);
     let from = a.top;
+    let tracks: Vec<_> = a.tracks().into_iter().skip(from).take(h).cloned().collect();
     let playing = a.current().map(|t| t.id.clone());
-    for (n, (i, t)) in tracks.iter().enumerate().skip(from).take(h).enumerate() {
+    for (n, t) in tracks.iter().enumerate() {
+        let i = from + n;
         let row = Rect::new(body.x, body.y + n as u16, body.width, 1);
         let on = i == a.sel && !a.typing;
         let base = if on { Style::new().fg(k.ink).bg(k.strip).bold() } else { Style::new() };
@@ -257,6 +240,7 @@ fn list(f: &mut Frame, a: &mut App, r: Rect) {
     }
 }
 
+/// Words to read while nobody knows yet when they are sung.
 fn playing(f: &mut Frame, a: &mut App, r: Rect) {
     let k = a.stage.inks();
     let Some(t) = a.current().cloned() else {
@@ -279,8 +263,8 @@ fn playing(f: &mut Frame, a: &mut App, r: Rect) {
     let lines = a.lyrics.to_read().unwrap_or(&a.lyrics.lines);
     if lines.is_empty() {
         f.render_widget(Paragraph::new(tr("Söz bulunamadı.", "No lyrics found.")).fg(k.dim), words);
-    } else if lines[0].at < 0.0 {
-        // Nobody knows when these are sung: the page moves along with the song.
+    } else {
+        // The page moves along with the song.
         if a.timing {
             f.render_widget(Paragraph::new(Span::styled(if a.lyrics.lines.is_empty() { tr("  OLASI SÖZLER, DİNLENİYOR  ", "  POSSIBLE LYRICS, LISTENING  ") } else { tr("  SÖZLER DİNLENEREK ZAMANLANIYOR  ", "  TIMING THE LYRICS BY EAR  ") }, Style::new().fg(k.ink).bg(k.strip).bold())), Rect { height: 1, ..words }.intersection(words));
             words = Rect { y: words.y + 2, height: words.height.saturating_sub(2), ..words }.intersection(r);
@@ -290,28 +274,10 @@ fn playing(f: &mut Frame, a: &mut App, r: Rect) {
         let gone = (a.clock() / a.dur.max(1.0)).clamp(0.0, 1.0);
         let top = (tall + 1).saturating_sub(words.height as usize) as f64 * gone;
         f.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }).scroll((top as u16, 0)), words);
-    } else {
-        let at = lines.iter().rposition(|l| l.at <= a.lyric_clock() + 0.1);
-        let line = at.unwrap_or(0);
-        // Blank line between lyrics, current one a third of the way down.
-        let mut y = words.y;
-        for (i, l) in lines.iter().enumerate().skip(line.saturating_sub(words.height as usize / 6)) {
-            // The line being sung is on a strip, as on the stage.
-            let s = if at == Some(i) { Style::new().fg(k.ink).bg(k.strip).bold() } else if at > Some(i) { Style::new().fg(k.dim) } else { Style::new() };
-            let p = Paragraph::new(Span::styled(if l.text.is_empty() { "♪" } else { l.text.trim() }, s)).wrap(Wrap { trim: true });
-            let tall = (Line::from(l.text.as_str()).width() as u16).div_ceil(words.width.max(1)).max(1) + 1;
-            let row = Rect::new(words.x, y, words.width, tall).intersection(words);
-            f.render_widget(p, row);
-            a.hits.push((row, Hit::Time(l.at)));
-            y += tall;
-            if y >= words.bottom() {
-                break;
-            }
-        }
     }
 }
 
-/// The moving page: poster lyrics, or the record while nobody sings.
+/// The moving page: poster lyrics, or the record while nobody sings or if it was switched on.
 fn show(f: &mut Frame, a: &mut App, r: Rect) {
     a.hits.push((r, Hit::Key(KeyCode::Char(' '))));
     let track = a.current().cloned();
@@ -320,8 +286,9 @@ fn show(f: &mut Frame, a: &mut App, r: Rect) {
     let t = if track.is_some() { a.lyric_clock() } else { 0.0 };
     let db = a.levels(a.clock());
     let coarse = a.coarse();
-    a.stage.plain = a.st.plain_lyrics;
-    a.stage.draw(f.buffer_mut(), r, t, &a.cues, db, cover.as_deref(), &art, coarse);
+    a.stage.motion = a.feel().0.motion();
+    let cues = if a.st.record { &[][..] } else { &a.cues };
+    a.stage.draw(f.buffer_mut(), r, t, cues, db, cover.as_deref(), &art, coarse);
     let mut write = |row: u16, s: &str, style: Style| {
         let wide = (Line::from(s).width() as u16).min(r.width);
         let at = Rect::new(r.x + (r.width - wide) / 2, r.y + row, wide, 1).intersection(r);
@@ -343,10 +310,10 @@ fn show(f: &mut Frame, a: &mut App, r: Rect) {
             let x = if right { at.right() - wide } else { at.x };
             f.render_widget(Line::styled(text.as_str(), style), Rect::new(x, at.y, wide, 1));
         }
-    } else if stage::rest(&a.cues, t).0 > 0.7 {
+    } else if stage::rest(cues, t).0 > 0.7 {
         write(r.height * 5 / 6, &format!("  {}  ", song_caps(a, &track.title)), Style::new().fg(k.ink).bg(k.strip).bold());
         write(r.height * 5 / 6 + 1, &track.artist, soft);
-    } else if let Some(words) = stage::at(&a.cues, t).and_then(|c| c.plain()) {
+    } else if let Some(words) = stage::at(cues, t).and_then(|c| c.plain()) {
         write(r.height / 2, &words, bold);
     }
 }
@@ -356,40 +323,69 @@ fn song_caps(a: &App, s: &str) -> String {
     upper(s, a.lyrics.lang == "tr" || s.contains(['ğ', 'ı', 'ş', 'İ', 'Ğ', 'Ş']))
 }
 
+pub fn feel_name(k: Kind) -> &'static str {
+    match k {
+        Kind::Calm => tr("SAKİN", "CALM"),
+        Kind::Flow => tr("AKICI", "FLOW"),
+        Kind::Dance => tr("KIVRAK", "DANCE"),
+        Kind::Hard => tr("SERT", "HARD"),
+    }
+}
+
 /// Eighths of a cell, from the bottom.
 const PART: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
-/// All in one row: buttons, the song as a strip that fills up, the volume and switches.
+/// All in one row: buttons, the pages, the song as a strip that fills up, the volume and switches.
 fn player(f: &mut Frame, a: &mut App, r: Rect) {
     let k = a.stage.inks();
     let mut hits = vec![];
     let line = Rect::new(r.x + 1, r.y + 1, r.width.saturating_sub(2), 1).intersection(r);
+    if line.is_empty() {
+        return;
+    }
     let key = |c: char| Hit::Key(KeyCode::Char(c));
     let track = a.current().cloned();
     let state = if a.loading { "◌" } else if a.paused || track.is_none() { "▶" } else { "‖" };
     let heart = if track.as_ref().is_some_and(|t| a.st.liked.contains(&t.id)) { " ♥ " } else { " ♡ " };
-    let style = match (a.st.list_lyrics, a.st.plain_lyrics) {
-        (true, _) => tr("LİSTE", "LIST"),
-        (_, true) => tr("DÜZ", "FLAT"),
-        _ => tr("AFİŞ", "POSTER"),
+    // A switch with two sides; the one that is on is lit.
+    let [poster, record] = [tr("AFİŞ", "POSTER"), tr("PLAK", "RECORD")].map(|s| format!("{s:^8}"));
+    let lit = |on: bool| if on { (k.ink, k.strip) } else { (k.dim, k.ground) };
+    let (off, on) = (lit(!a.st.record), lit(a.st.record));
+    // How the song moves, as a small picture, a word and its tempo.
+    let (feel, own) = a.feel();
+    let sign = match feel.kind {
+        Kind::Calm => "▁▂▃▂▁",
+        Kind::Flow => "▂▄▆▄▂",
+        Kind::Dance => "▆▂▆▂▆",
+        Kind::Hard => "█▃█▇█",
     };
-    let style = format!("{style:^8}");
+    let feel = format!(" {sign} {:<6} {:>3} ", feel_name(feel.kind), feel.bpm.map_or(String::new(), |b| format!("{b:.0}")));
     // What does not fit is left out; every one of these has a key as well.
-    let wide = line.width;
-    let left = [("≡", " ≡ ", k.strip, k.empty, key('m')), ("p", " |◀ ", k.paper, k.empty, key('p')), (" ", &*format!("  {state}  "), k.ink, k.other, key(' ')), ("n", " ▶| ", k.paper, k.empty, key('n'))];
-    let right = [("l", heart, k.strip, k.empty, Hit::LikeCurrent, 40), ("v", "            ", k.paper, k.empty, Hit::Volume, 64), ("s", &*style, k.ink, k.other, key('s'), 84), ("h", " ? ", k.strip, k.empty, key('h'), 84)];
+    let names = [tr("Şimdi Dinle", "Listen now"), tr("Ara", "Search"), tr("Çalan", "Playing"), tr("Sıradaki", "Queue"), tr("Kitaplık", "Library")];
+    let tabs: Vec<(View, String)> = VIEWS.into_iter().zip(names).enumerate().filter(|_| !a.st.hide_menu && line.width >= 80).map(|(i, (v, name))| {
+        // Without room for all the names, the others are numbers: the keys that open them.
+        (v, if line.width >= 140 || v == a.view { format!(" {} ", caps(name)) } else { format!(" {} ", i + 1) })
+    }).collect();
+    let wide = line.width - tabs.iter().map(|t| Line::from(t.1.as_str()).width() as u16).sum::<u16>();
+    let left = [(" |◀ ", k.paper, k.ground, key('p')), (&*format!("  {state}  "), k.ink, k.other, key(' ')), (" ▶| ", k.paper, k.ground, key('n'))];
+    let right = [("l", heart, k.strip, k.ground, Hit::LikeCurrent, 40), ("v", "            ", k.paper, k.empty, Hit::Volume, 64), ("feel", &*feel, if own { k.other } else { k.dim }, k.ground, key('e'), 112), ("poster", &*poster, off.0, off.1, Hit::Record(false), 84), ("record", &*record, on.0, on.1, Hit::Record(true), 84), ("h", " ? ", k.dim, k.ground, key('h'), 84)];
     let mut tile = |x: u16, text: &str, fg: Color, bg: Color, hit: Hit| {
         let at = Rect::new(x, line.y, Line::from(text).width() as u16, 1).intersection(line);
-        strip(f.buffer_mut(), at, at.width, bg, bg, true);
+        strip(f.buffer_mut(), at, at.width, bg, bg, false);
         f.render_widget(Line::from(text.fg(fg).bg(bg).bold()), at);
-        hits.push((Rect { y: r.y, height: 3, ..at }.intersection(r), hit));
+        hits.push((Rect { y: r.y, height: 2, ..at }.intersection(r), hit));
         at
     };
     let mut x = line.x;
-    for (id, text, fg, bg, hit) in left {
-        if id != "≡" || r.width >= 70 {
-            x = tile(x, text, fg, bg, hit).right();
-        }
+    for (text, fg, bg, hit) in left {
+        x = tile(x, text, fg, bg, hit).right();
+    }
+    if line.width >= 80 {
+        x = tile(x + 1, " ≡ ", k.dim, k.ground, key('m')).right();
+    }
+    for (v, name) in &tabs {
+        let (fg, bg) = if *v == a.view { (k.ink, k.strip) } else { (k.dim, k.ground) };
+        x = tile(x, name, fg, bg, Hit::View(*v)).right();
     }
     let mut end = line.right();
     let mut level = None;
@@ -403,25 +399,22 @@ fn player(f: &mut Frame, a: &mut App, r: Rect) {
     if let Some(at) = level {
         // The volume is a strip too.
         let full = (a.st.volume as f64 / 100.0 * at.width as f64).round() as u16;
-        strip(f.buffer_mut(), at, full, k.strip, k.empty, true);
+        strip(f.buffer_mut(), at, full, k.strip, k.empty, false);
         ink(f.buffer_mut(), Rect { x: at.x + 1, width: at.width.saturating_sub(1), ..at }, &format!("{} {}", tr("SES", "VOL"), a.st.volume), (at.x + full, &k), true);
     }
-    // The song: its edges are as far apart as it is loud there.
+    // The song: as tall as it is loud there.
     let song = Rect::new(x + 1, line.y, end.saturating_sub(x + 2), 1).intersection(line);
     let time = a.scrub.unwrap_or_else(|| a.clock());
     let ratio = if a.dur > 0.0 && track.is_some() { (time / a.dur).clamp(0.0, 1.0) } else { 0.0 };
     let done = (ratio * song.width as f64).round() as u16;
-    for (i, loud) in a.wave(song.width as usize).into_iter().enumerate() {
+    for (i, loud) in a.wave(song.width as usize).iter().enumerate() {
         let i = i as u16;
         let color = if i < done { k.strip } else { k.empty };
-        let tall = 1 + (loud * 6.99) as usize;
+        let tall = (loud * 5.99) as usize;
         let buf = f.buffer_mut();
         buf[(song.x + i, song.y)].set_char(' ').set_bg(color);
         if let Some(c) = buf.cell_mut((song.x + i, song.y - 1)) {
             c.set_char(PART[tall]).set_fg(color).set_bg(k.ground);
-        }
-        if let Some(c) = buf.cell_mut((song.x + i, song.y + 1)).filter(|_| r.height > 2) {
-            c.set_char(PART[8 - tall]).set_fg(k.ground).set_bg(color);
         }
     }
     let edge = (song.x + done, &k);
@@ -429,7 +422,7 @@ fn player(f: &mut Frame, a: &mut App, r: Rect) {
     if let Some((s, _)) = &a.toast {
         ink(f.buffer_mut(), inner, s, edge, true);
     } else if let Some(t) = track {
-        hits.push((Rect { y: r.y, height: 3, ..song }.intersection(r), Hit::Seek));
+        hits.push((Rect { y: r.y, height: 2, ..song }.intersection(r), Hit::Seek));
         let total = clock(a.dur);
         let room = inner.width.saturating_sub(total.len() as u16 + 2);
         let name = format!("{}   {}", clock(time), song_caps(a, &t.title));
@@ -438,8 +431,8 @@ fn player(f: &mut Frame, a: &mut App, r: Rect) {
         ink(f.buffer_mut(), Rect { x: inner.x + wide + 3, width: room.saturating_sub(wide + 3), ..inner }, &t.artist, edge, false);
         ink(f.buffer_mut(), Rect { x: inner.right().saturating_sub(total.len() as u16), width: total.len() as u16, ..inner }.intersection(inner), &total, edge, true);
     }
-    let help = Rect::new(r.x + 1, r.y + 3, r.width.saturating_sub(2), 1).intersection(r);
-    let keys = [("⏎", tr("çal", "play"), KeyCode::Enter), ("b", tr("beğen", "like"), KeyCode::Char('b')), ("a", tr("sıraya ekle", "queue"), KeyCode::Char('a')), ("/", tr("ara", "search"), KeyCode::Char('/')), ("s", if a.view == View::Playing { tr("söz stili", "lyric style") } else { tr("sözler", "lyrics") }, KeyCode::Char('s')), ("[", "", KeyCode::Char('[')), ("]", tr("söz kaydır", "shift lyrics"), KeyCode::Char(']')), (",", "", KeyCode::Char(',')), (".", tr("sar", "seek"), KeyCode::Char('.')), ("f", tr("tam ekran", "full"), KeyCode::Char('f')), ("m", tr("menü", "menu"), KeyCode::Char('m')), ("h", tr("gizle", "hide"), KeyCode::Char('h')), ("q", tr("çık", "quit"), KeyCode::Char('q'))];
+    let help = Rect::new(r.x + 1, r.y + 2, r.width.saturating_sub(2), 1).intersection(r);
+    let keys = [("⏎", tr("çal", "play"), KeyCode::Enter), ("b", tr("beğen", "like"), KeyCode::Char('b')), ("a", tr("sıraya ekle", "queue"), KeyCode::Char('a')), ("/", tr("ara", "search"), KeyCode::Char('/')), ("s", if a.view == View::Playing { tr("afiş/plak", "poster/record") } else { tr("sözler", "lyrics") }, KeyCode::Char('s')), ("e", tr("hava", "feel"), KeyCode::Char('e')), ("[", "", KeyCode::Char('[')), ("]", tr("söz kaydır", "shift lyrics"), KeyCode::Char(']')), (",", "", KeyCode::Char(',')), (".", tr("sar", "seek"), KeyCode::Char('.')), ("f", tr("tam ekran", "full"), KeyCode::Char('f')), ("m", tr("menü", "menu"), KeyCode::Char('m')), ("h", tr("gizle", "hide"), KeyCode::Char('h')), ("q", tr("çık", "quit"), KeyCode::Char('q'))];
     let parts = keys.into_iter().flat_map(|(key, what, code)| [(key.fg(k.strip).bold(), Some(Hit::Key(code))), (if what.is_empty() { " ".into() } else { format!(" {what}   ").fg(k.dim) }, Some(Hit::Key(code)))]).collect();
     buttons(f, &mut hits, help, parts);
     a.hits.extend(hits);

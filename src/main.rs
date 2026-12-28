@@ -1,9 +1,11 @@
 //! ezgi: YouTube Music in the terminal, with lyrics that move.
 mod cookies;
 mod ear;
+mod feel;
 mod icons;
 mod lyrics;
 mod net;
+mod screen;
 mod sound;
 mod stage;
 mod state;
@@ -11,25 +13,32 @@ mod ui;
 
 use anyhow::{Context, Result, bail};
 use image::RgbImage;
+use feel::Feel;
 use lyrics::Lyrics;
 use net::{Card, Page, Shelf};
-use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::crossterm::execute;
+use ratatui::crossterm::style::Print;
 use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use ratatui::layout::{Position, Rect};
+use ratatui::style::Color;
 use sound::{Input, Player, Song};
 use state::{Play, State, Track};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-static TURKISH: OnceLock<bool> = OnceLock::new();
+/// Gives the terminal its own background back.
+const OLD_GROUND: Print<&str> = Print("\x1b]111\x1b\\");
+
+static TURKISH: AtomicBool = AtomicBool::new(false);
 
 /// Text in the language of the computer or the one chosen: Turkish, or English for the rest.
 pub fn tr(turkish: &'static str, english: &'static str) -> &'static str {
-    if TURKISH.get().copied().unwrap_or(false) { turkish } else { english }
+    if TURKISH.load(Ordering::Relaxed) { turkish } else { english }
 }
 
 fn speaks_turkish(chosen: Option<&str>) -> bool {
@@ -46,12 +55,17 @@ pub enum Msg {
     /// What YouTube Music would play after this song.
     Radio(String, Result<Vec<Track>>),
     Home(Result<Vec<Shelf>>, bool),
-    Page(View, Result<Page>),
+    /// The page with this id.
+    Page(String, Result<Page>),
     Lyrics(String, Lyrics, Vec<stage::Cue>),
     Cover((String, u32), Result<RgbImage>),
     LoggedIn(Result<()>),
+    /// The listener asked for a session: the browser that has one, and whose it is.
+    Connected(Result<(String, String)>),
     Account(Box<Result<net::Account>>),
     Liked(String, bool, Result<()>),
+    /// This song is in the account's history now; None: that was all for now.
+    Told(Option<String>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -97,8 +111,8 @@ pub enum Hit {
     LikeCurrent,
     Seek,
     Volume,
-    /// A lyric line: jump to when it is sung.
-    Time(f64),
+    /// A side of the switch: the record, or the lyrics.
+    Record(bool),
 }
 
 /// Where the cursor is on a page.
@@ -113,6 +127,7 @@ struct Place {
 pub struct App {
     pub st: State,
     dir: PathBuf,
+    home_dir: PathBuf,
     player: Player,
     tx: Sender<Msg>,
     pub view: View,
@@ -130,23 +145,33 @@ pub struct App {
     failures: u32,
     /// Song that already got its second chance.
     retried: Option<String>,
-    /// Number of the current playback, and number and id of the one to follow it.
+    /// Where to go on after the line broke in the middle of a song.
+    resume: f64,
+    /// Nothing is loaded: this song and those after it could not be played.
+    dead: bool,
+    /// Number of the current playback, and of the one to follow it.
     key: u64,
-    upcoming: Option<(u64, String)>,
+    upcoming: Option<Upcoming>,
     last_key: u64,
     songs: HashMap<String, Song>,
     /// The song's band levels, filled from the front while it is still being fetched.
     heard: Heard,
+    /// The shape of the song, and what it was made from.
+    wave: ((u64, usize, usize, f64), Vec<f32>),
 
     pub home: Vec<Shelf>,
     /// Pages opened on top of the view, each with where the cursor was before.
     pages: Vec<(Page, Place)>,
+    /// Id of the page that is on its way.
+    opening: Option<String>,
     pub home_at: (usize, usize),
 
     pub query: String,
     pub typing: bool,
     pub results: Vec<Track>,
     pub searching: bool,
+    /// What was searched for last; the listener may be typing something else by now.
+    asked: String,
 
     pub local: Vec<Track>,
     pub playlists: Vec<(String, String)>,
@@ -175,31 +200,57 @@ pub struct App {
 
     covers: HashMap<(String, u32), Option<Arc<RgbImage>>>,
     pub toast: Option<(String, Instant)>,
+    /// When the volume was changed, if that is not in the file yet.
+    unsaved: Option<Instant>,
     /// Nothing but the lyrics.
     pub full: bool,
     pub logged_in: bool,
-    synced: bool,
+    /// The browsers are being searched for a session.
+    pub connecting: bool,
+    /// When the account was asked last, whether it answered, and whether it is being asked now.
+    pub synced: Option<(Instant, bool)>,
+    pub syncing: bool,
+    /// Songs are being put into the account's history.
+    telling: bool,
+    /// Likes the account took lately; its own list shows them a little later.
+    fresh: Vec<(String, bool, Instant)>,
     /// The terminal draws 2 by 4 dots in a cell.
     octants: bool,
     quit: bool,
 }
 
-type Heard = Arc<Mutex<(f64, Vec<[f32; ear::BANDS]>)>>;
+struct Upcoming {
+    key: u64,
+    id: String,
+    /// Length, once the song is here; lists often leave it out.
+    secs: f64,
+    /// Work on its lyrics stops when this is gone.
+    wanted: Arc<()>,
+}
+
+/// Seconds between two levels, the levels, and how the song feels as far as it was heard.
+type Heard = Arc<Mutex<(f64, Vec<[f32; ear::BANDS]>, Option<Feel>)>>;
 
 impl App {
+    /// Without asking the network for anything yet.
+    fn bare(st: State, dir: PathBuf, local: Vec<Track>, tx: Sender<Msg>) -> Result<Self> {
+        let player = Player::new(tx.clone(), st.volume)?;
+        Ok(App {
+            st, dir, player, tx, local, home_dir: PathBuf::new(),
+            view: View::Home, q: vec![], pos: None, time: 0.0, dur: 0.0, paused: false, loading: false, counted: false, failures: 0, retried: None,
+            resume: 0.0, dead: false, key: 0, upcoming: None, last_key: 0, songs: HashMap::new(), heard: Heard::default(), wave: Default::default(), home: vec![], pages: vec![], opening: None, home_at: (0, 0),
+            query: String::new(), typing: false, results: vec![], searching: false, asked: String::new(), playlists: vec![], folder: 0, sel: 0,
+            lyrics: Lyrics::default(), cues: vec![], timing: false, stage: Default::default(), time_at: Instant::now(), hits: vec![], last_click: None, drag: None, scrub: None,
+            top: 0, page: 1, home_top: 0, home_fit: (1, 1), covers: HashMap::new(), toast: None, unsaved: None, full: false, logged_in: false, connecting: false, synced: None, syncing: false, telling: false, fresh: vec![], octants: false, quit: false,
+        })
+    }
+
     fn new(st: State, dir: PathBuf, home: &Path, tx: Sender<Msg>) -> Result<Self> {
         let mut local = vec![];
         net::local(&home.join("Music"), &mut local);
-        let player = Player::new(tx.clone(), st.volume)?;
-        let mut a = App {
-            st, dir, player, tx, local,
-            view: View::Home, q: vec![], pos: None, time: 0.0, dur: 0.0, paused: false, loading: false, counted: false, failures: 0, retried: None,
-            key: 0, upcoming: None, last_key: 0, songs: HashMap::new(), heard: Heard::default(), home: vec![], pages: vec![], home_at: (0, 0),
-            query: String::new(), typing: false, results: vec![], searching: false, playlists: vec![], folder: 0, sel: 0,
-            lyrics: Lyrics::default(), cues: vec![], timing: false, stage: Default::default(), time_at: Instant::now(), hits: vec![], last_click: None, drag: None, scrub: None,
-            top: 0, page: 1, home_top: 0, home_fit: (1, 1), covers: HashMap::new(), toast: None, full: false, logged_in: false, synced: false, octants: false, quit: false,
-        };
+        let mut a = App::bare(st, dir, local, tx)?;
         a.st.add(&a.local);
+        a.home_dir = home.to_path_buf();
         match a.st.browser.clone() {
             Some(b) => {
                 let home = home.to_path_buf();
@@ -221,11 +272,76 @@ impl App {
     fn fetch_home(&self) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let mut first = true;
-            let r = net::home(|s| _ = tx.send(Msg::Home(Ok(s), std::mem::take(&mut first))));
-            if let Err(e) = r {
-                let _ = tx.send(Msg::Home(Err(e), first));
+            let (mut first, mut told) = (true, false);
+            while let Err(e) = net::home(|s| _ = tx.send(Msg::Home(Ok(s), std::mem::take(&mut first)))) {
+                if !std::mem::replace(&mut told, true) && tx.send(Msg::Home(Err(e), first)).is_err() || !first {
+                    break;
+                }
+                // The computer may not be online yet.
+                std::thread::sleep(Duration::from_secs(10));
             }
+        });
+    }
+
+    /// Take over the session of a browser, whichever has one.
+    fn connect(&mut self) {
+        if self.connecting {
+            return;
+        }
+        self.connecting = true;
+        self.say(tr("Tarayıcılarında YouTube Music oturumu aranıyor…", "Looking for a YouTube Music session in your browsers…"));
+        let (home, last) = (self.home_dir.clone(), self.st.browser.clone());
+        self.bg(move || {
+            let mut all = cookies::browsers(&home);
+            all.sort_by_key(|b| Some(b) != last.as_ref());
+            Msg::Connected(net::connect(&home, &all))
+        });
+    }
+
+    /// Get what is new on the account; what is new here is sent once that is known.
+    fn sync(&mut self) {
+        let Some(browser) = self.st.browser.clone().filter(|_| self.logged_in && !self.syncing) else { return };
+        self.syncing = true;
+        let home = self.home_dir.clone();
+        let known: Vec<String> = self.st.liked.iter().filter(|i| self.st.remote_likes.contains(*i)).cloned().collect();
+        self.bg(move || Msg::Account(Box::new(net::account(&home, &browser, &known))));
+    }
+
+    /// Now and then, and sooner if it failed.
+    fn sync_due(&self) -> bool {
+        self.synced.is_some_and(|(at, ok)| at.elapsed().as_secs() > if ok { 600 } else { 60 })
+    }
+
+    /// Bring the likes that the account does not have yet, one after the other.
+    fn send_likes(&self) {
+        let owed = self.st.likes_owed();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            for (id, on) in owed {
+                let r = net::like(&id, on);
+                let failed = r.is_err();
+                if tx.send(Msg::Liked(id, on, r)).is_err() || failed {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Tell the account what was played here. What fails stays owed.
+    fn tell(&mut self) {
+        let owed: Vec<String> = self.st.plays.iter().filter(|p| p.owed).map(|p| p.id.clone()).collect();
+        if !self.logged_in || self.telling || owed.is_empty() {
+            return;
+        }
+        self.telling = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            for id in owed {
+                if net::played(&id).is_err() || tx.send(Msg::Told(Some(id))).is_err() {
+                    break;
+                }
+            }
+            let _ = tx.send(Msg::Told(None));
         });
     }
 
@@ -261,9 +377,9 @@ impl App {
         self.st.coarse.unwrap_or(!self.octants)
     }
 
-    /// Words without times are read from the list; they come on stage once the ear has timed them.
+    /// Words without times are read from a list; they come on stage once the ear has timed them.
     pub fn on_stage(&self) -> bool {
-        self.view == View::Playing && !self.st.list_lyrics && self.lyrics.to_read().is_none()
+        self.view == View::Playing && (self.st.record || self.lyrics.to_read().is_none())
     }
 
     /// Band levels at this second of the song, if that part was heard already.
@@ -272,10 +388,39 @@ impl App {
         h.1.get((t / h.0.max(0.001)) as usize).copied()
     }
 
+    /// How the song moves on the stage, and whether that was chosen by hand.
+    pub fn feel(&self) -> (Feel, bool) {
+        let heard = self.heard.lock().unwrap().2.unwrap_or_default();
+        let own = self.current().and_then(|t| self.st.feels.get(&t.id)).copied();
+        (Feel { kind: own.unwrap_or(heard.kind), ..heard }, own.is_some())
+    }
+
+    /// The next way to move for this song; after the last one its sound decides again.
+    fn next_feel(&mut self) {
+        let Some(id) = self.current().map(|t| t.id.clone()) else { return };
+        let next = match self.st.feels.get(&id) {
+            None => Some(feel::KINDS[0]),
+            Some(k) => feel::KINDS.iter().skip_while(|x| *x != k).nth(1).copied(),
+        };
+        match next {
+            Some(k) => _ = self.st.feels.insert(id, k),
+            None => _ = self.st.feels.remove(&id),
+        }
+        let (now, own) = self.feel();
+        let how = if own { tr("bu şarkı için seçtin", "your choice for this song") } else { tr("sesine göre", "by its sound") };
+        self.say(format!("{}: {} · {how}", tr("Hava", "Feel"), ui::feel_name(now.kind)));
+        self.save();
+    }
+
     /// How loud each of `n` equal parts of the song is, 0 to 1; 0 as well if it was not heard yet.
-    pub fn wave(&self, n: usize) -> Vec<f32> {
+    pub fn wave(&mut self, n: usize) -> &[f32] {
         let h = self.heard.lock().unwrap();
-        wave(&h.1, h.0, self.dur, n)
+        // Drawn thirty times a second, but it only changes while the song is being heard.
+        let of = (self.key, h.1.len(), n, self.dur);
+        if self.wave.0 != of {
+            self.wave = (of, wave(&h.1, h.0, self.dur, n));
+        }
+        &self.wave.1
     }
 
     /// The cover if it is here; asks for it otherwise.
@@ -304,14 +449,14 @@ impl App {
     }
 
     fn start(&mut self, at: usize) {
-        if at >= self.q.len() {
-            self.pos = None;
-            self.player.stop();
-            return;
-        }
         self.upcoming = None;
         self.player.stop();
         self.last_key += 1;
+        if at >= self.q.len() {
+            // A new number, so that a song still on its way does not start after all.
+            (self.pos, self.key, self.loading, self.paused) = (None, self.last_key, false, false);
+            return;
+        }
         self.begin(at, self.last_key);
         self.loading = true;
         self.prepare(self.key, self.q[at].t.id.clone());
@@ -325,13 +470,14 @@ impl App {
         let t = self.q[at].t.clone();
         (self.time, self.time_at, self.dur) = (0.0, Instant::now(), t.secs as f64);
         (self.paused, self.loading, self.counted, self.timing) = (false, false, false, false);
+        (self.resume, self.dead) = (0.0, false);
         self.lyrics = Lyrics::default();
         self.cues.clear();
         self.heard = Heard::default();
         if let Some(s) = self.songs.get(&t.id).cloned() {
             self.listen(&s);
         }
-        if t.secs > 0 && !t.local() {
+        if t.secs > 0 {
             self.fetch_lyrics(t);
         }
         if self.q.len() - at < 4 {
@@ -355,21 +501,24 @@ impl App {
     /// Have the next song at hand, so that it follows without a gap.
     fn prefetch(&mut self) {
         let next = self.pos.and_then(|p| self.q.get(p + 1)).map(|i| i.t.id.clone());
-        if next == self.upcoming.as_ref().map(|u| u.1.clone()) {
+        if next.as_ref() == self.upcoming.as_ref().map(|u| &u.id) {
             return;
         }
         self.player.next(None);
         self.upcoming = next.map(|id| {
             self.last_key += 1;
             self.prepare(self.last_key, id.clone());
-            (self.last_key, id)
+            Upcoming { key: self.last_key, id, secs: 0.0, wanted: Arc::new(()) }
         });
     }
 
     fn ready(&mut self, key: u64, r: Result<(Song, Input)>) {
         if key == self.key {
             match r {
-                Ok((song, input)) => {
+                Ok((song, mut input)) => {
+                    if self.resume > 0.0 && input.seek(self.resume).is_ok() {
+                        (self.time, self.time_at) = (self.resume, Instant::now());
+                    }
                     self.length(input.secs);
                     if let Some(id) = self.current().map(|t| t.id.clone())
                         && self.songs.insert(id, song.clone()).is_none()
@@ -383,35 +532,51 @@ impl App {
                 }
                 Err(e) => self.failed(e.to_string()),
             }
-        } else if let Some((_, id)) = self.upcoming.clone().filter(|u| u.0 == key) {
+        } else if let Some(u) = self.upcoming.as_mut().filter(|u| u.key == key) {
             // If it failed it is tried again when its turn comes.
             if let Ok((song, input)) = r {
-                if let Some(t) = self.q.iter().map(|i| &i.t).find(|t| t.id == id) {
-                    self.lyrics_ahead(t.clone(), song.clone());
+                u.secs = input.secs;
+                let (id, wanted) = (u.id.clone(), Arc::downgrade(&u.wanted));
+                if let Some(mut t) = self.q.iter().map(|i| &i.t).find(|t| t.id == id && !t.local()).cloned() {
+                    if t.secs == 0 {
+                        t.secs = input.secs as u32;
+                    }
+                    self.lyrics_ahead(t, song.clone(), wanted);
                 }
                 self.songs.insert(id, song);
                 self.player.next(Some((key, input)));
             }
         }
         // A song is a few megabytes: keep only what is playing and what follows.
-        let keep = [self.current().map(|t| t.id.clone()), self.upcoming.as_ref().map(|u| u.1.clone())];
+        let keep = [self.current().map(|t| t.id.clone()), self.upcoming.as_ref().map(|u| u.id.clone())];
         self.songs.retain(|id, _| keep.iter().flatten().any(|k| k == id));
     }
 
     /// Hear the song ahead of the speakers, for the picture.
     fn listen(&self, song: &Song) {
-        let (song, heard) = (song.clone(), self.heard.clone());
+        let (song, heard) = (song.clone(), Arc::downgrade(&self.heard));
         std::thread::spawn(move || {
             let _ = sound::listen(&song, false, |ear| {
+                let Some(heard) = heard.upgrade() else { return false }; // nobody looks at it any more
                 let mut h = heard.lock().unwrap();
                 h.0 = ear.step();
                 h.1.extend(ear.levels());
-                Arc::strong_count(&heard) > 1 // nobody looks at it any more
+                if h.2.is_none() && ear.step() * h.1.len() as f64 > 90.0 {
+                    h.2 = feel::feel(&h.1, h.0); // a first guess; quiet beginnings mislead
+                }
+                true
             });
+            if let Some(heard) = heard.upgrade() {
+                let mut h = heard.lock().unwrap();
+                h.2 = feel::feel(&h.1, h.0);
+            }
         });
     }
 
     fn fetch_lyrics(&self, t: Track) {
+        if cfg!(test) {
+            return; // tests stay off the network
+        }
         let (tx, dir) = (self.tx.clone(), self.dir.join("sozler"));
         std::thread::spawn(move || {
             lyrics::fetch(&t, &dir, |l| {
@@ -422,13 +587,13 @@ impl App {
     }
 
     /// Have the words of the next song ready, timed by ear if need be, before it starts.
-    fn lyrics_ahead(&self, t: Track, song: Song) {
+    fn lyrics_ahead(&self, t: Track, song: Song, wanted: Weak<()>) {
         let dir = self.dir.join("sozler");
         std::thread::spawn(move || {
             let mut l = Lyrics::default();
             lyrics::fetch(&t, &dir, |found| l = found);
             if l.unheard()
-                && let Ok(ear) = sound::listen(&song, true, |_| true)
+                && let Ok(ear) = sound::listen(&song, true, |_| wanted.strong_count() > 0)
             {
                 lyrics::keep(&t, &dir, &l.by_ear(&ear));
             }
@@ -441,7 +606,7 @@ impl App {
         let Some(song) = self.songs.get(&t.id).cloned().filter(|_| self.lyrics.unheard() && !self.timing) else { return };
         self.timing = true;
         let (l, dir) = (self.lyrics.clone(), self.dir.join("sozler"));
-        let (heard, tx) = (self.heard.clone(), self.tx.clone());
+        let (heard, tx) = (Arc::downgrade(&self.heard), self.tx.clone());
         self.bg(move || {
             // On a slow line the song takes a while: what was heard so far is shown meanwhile.
             let (mut fits, mut next, mut last) = (None, 20.0, Instant::now());
@@ -453,7 +618,7 @@ impl App {
                     }
                     (next, last) = (ear.secs() + 5.0, Instant::now());
                 }
-                Arc::strong_count(&heard) > 1
+                heard.strong_count() > 0
             });
             let l = match ear {
                 Ok(ear) => {
@@ -493,7 +658,7 @@ impl App {
 
     fn step(&mut self, by: isize) {
         let Some(pos) = self.pos else { return };
-        if by < 0 && (self.time > 5.0 || pos == 0) {
+        if by < 0 && !self.dead && (self.time > 5.0 || pos == 0) {
             self.seek(0.0);
             return;
         }
@@ -502,12 +667,14 @@ impl App {
 
     fn failed(&mut self, why: String) {
         self.upcoming = None;
+        let from = self.time;
         // YouTube turns a request down now and then; a second one usually works.
         if let Some(id) = self.current().map(|t| t.id.clone()).filter(|id| self.retried.as_ref() != Some(id)) {
             self.songs.remove(&id);
             self.retried = Some(id);
             if let Some(p) = self.pos {
                 self.start(p);
+                self.resume = from;
             }
             return;
         }
@@ -515,19 +682,20 @@ impl App {
         self.failures += 1;
         self.loading = false;
         if self.failures < 3 {
-            self.step(1);
+            self.start(self.pos.map_or(0, |p| p + 1));
+        } else {
+            (self.paused, self.dead) = (true, true);
         }
     }
 
     fn sound(&mut self, e: sound::Event) -> bool {
         match e {
             sound::Event::Time { key, t, playing } => {
-                if self.upcoming.as_ref().is_some_and(|u| u.0 == key)
-                    && let Some(p) = self.pos
+                if let Some(p) = self.pos
+                    && let Some(u) = self.upcoming.take_if(|u| u.key == key)
                 {
-                    self.upcoming = None;
                     self.begin(p + 1, key);
-                    self.length(self.q[p + 1].t.secs as f64);
+                    self.length(u.secs);
                     self.prefetch();
                 }
                 if key != self.key {
@@ -539,21 +707,27 @@ impl App {
                 self.time = if off.abs() < 0.06 { self.clock() + off * 0.1 } else { t };
                 self.time_at = Instant::now();
                 self.loading = !playing && !self.paused;
-                if t > 1.0 {
+                if t > self.resume + 5.0 {
                     self.failures = 0;
                     self.retried = None;
                 }
                 if !self.counted && t > 30f64.min(self.dur / 2.0).max(1.0) {
                     self.counted = true;
-                    if let Some(id) = self.current().map(|t| t.id.clone()) {
-                        self.st.plays.push(Play { id, at: net::now(), yt: false });
+                    if let Some(t) = self.current().cloned() {
+                        // Saving drops songs that were not played yet: this one may be gone from there.
+                        self.st.add(std::slice::from_ref(&t));
+                        let owed = self.st.browser.is_some() && !t.local();
+                        self.st.plays.push(Play { id: t.id, at: net::now(), yt: false, owed });
                         self.save();
+                        self.tell();
                     }
                 }
                 return was != (self.loading, self.time as i64);
             }
-            sound::Event::Ended => self.step(1),
-            sound::Event::Failed(why) => self.failed(why),
+            // About a song that was left in the meantime.
+            sound::Event::Ended(key) | sound::Event::Failed(key, _) if key != self.key && self.upcoming.as_ref().is_none_or(|u| u.key != key) => return false,
+            sound::Event::Ended(_) => self.step(1),
+            sound::Event::Failed(_, why) => self.failed(why),
         }
         true
     }
@@ -587,15 +761,18 @@ impl App {
     pub fn folders(&self) -> Vec<String> {
         let mut v = vec![format!("♥ {} ({})", tr("Beğenilenler", "Liked"), self.st.liked.len()), tr("Geçmiş", "History").into(), format!("{} ({})", tr("Bu Bilgisayar", "This computer"), self.local.len())];
         v.extend(self.playlists.iter().map(|p| p.0.clone()));
+        if !self.logged_in {
+            v.push(tr("YouTube'a Bağlan", "Connect to YouTube Music").into());
+        }
         v
     }
 
-    pub fn tracks(&self) -> Vec<Track> {
+    pub fn tracks(&self) -> Vec<&Track> {
         match (self.view, self.pages.last()) {
-            (_, Some((Page::Songs(_, t), _))) => t.clone(),
+            (_, Some((Page::Songs(_, t), _))) => t.iter().collect(),
             (_, Some(_)) => vec![],
-            (View::Search, _) => self.results.clone(),
-            (View::Queue, _) => self.q.iter().map(|i| i.t.clone()).collect(),
+            (View::Search, _) => self.results.iter().collect(),
+            (View::Queue, _) => self.q.iter().map(|i| &i.t).collect(),
             _ => vec![],
         }
     }
@@ -612,7 +789,7 @@ impl App {
                 Card::Song(t) => Some(t),
                 Card::Page { .. } => None,
             },
-            _ => self.tracks().get(self.sel).cloned(),
+            _ => self.tracks().get(self.sel).copied().cloned(),
         }
     }
 
@@ -620,9 +797,12 @@ impl App {
         if let Some((_, p)) = self.pages.drain(..).next() {
             (self.home_at, self.home_top) = (p.home_at, p.home_top);
         }
-        self.view = v;
+        (self.view, self.opening) = (v, None);
         self.typing = v == View::Search && self.results.is_empty();
         self.sel = if v == View::Queue { self.pos.unwrap_or(0) } else { 0 };
+        if v == View::Library && self.synced.is_some_and(|s| s.0.elapsed().as_secs() > 60) {
+            self.sync();
+        }
         self.top = 0;
     }
 
@@ -632,6 +812,7 @@ impl App {
     }
 
     fn back(&mut self) {
+        self.opening = None;
         if let Some((_, p)) = self.pages.pop() {
             (self.home_at, self.home_top, self.sel, self.top) = (p.home_at, p.home_top, p.sel, p.top);
         }
@@ -639,8 +820,8 @@ impl App {
 
     fn visit(&mut self, id: String, title: String) {
         self.say(format!("{title} {}", tr("açılıyor…", "is opening…")));
-        let v = self.view;
-        self.bg(move || Msg::Page(v, net::page(&id, &title)));
+        self.opening = Some(id.clone());
+        self.bg(move || Msg::Page(id.clone(), net::page(&id, &title)));
     }
 
     fn enter(&mut self) {
@@ -671,7 +852,7 @@ impl App {
             }
             Face::Songs => {
                 if self.sel < self.tracks().len() {
-                    self.play_list(self.tracks(), self.sel);
+                    self.play_list(self.tracks().into_iter().cloned().collect(), self.sel);
                 }
             }
             Face::Folders => {
@@ -680,6 +861,7 @@ impl App {
                     0 => self.st.get(&self.st.liked),
                     1 => self.st.history(),
                     2 => self.local.clone(),
+                    n if n - 3 >= self.playlists.len() => return self.connect(),
                     n => {
                         let (title, id) = self.playlists[n - 3].clone();
                         return self.visit(id, title);
@@ -751,6 +933,7 @@ impl App {
                     self.typing = false;
                     self.searching = true;
                     let q = self.query.trim().to_string();
+                    self.asked.clone_from(&q);
                     self.bg(move || Msg::Search(q.clone(), net::search(&q)));
                 }
                 _ => {}
@@ -789,6 +972,7 @@ impl App {
                 self.st.hide_keys = !self.st.hide_keys;
                 self.save();
             }
+            KeyCode::Char(' ') if self.dead => self.start(self.pos.unwrap_or(0)),
             KeyCode::Char(' ') if self.current().is_some() => {
                 self.time = self.clock();
                 self.time_at = Instant::now();
@@ -813,16 +997,10 @@ impl App {
                 self.save();
             }
             KeyCode::Char('s') => {
-                // From any other page it opens the stage; a switch nobody sees would only confuse.
-                (self.st.plain_lyrics, self.st.list_lyrics) = match (self.st.plain_lyrics, self.st.list_lyrics) {
-                    (plain, list) if self.view != View::Playing => (plain && !list, false),
-                    (_, true) => (false, false),
-                    (false, _) => (true, false),
-                    (true, _) => (true, true),
-                };
-                self.go(View::Playing);
-                self.save();
+                // From any other page it opens the lyrics.
+                self.show_record(self.view == View::Playing && !self.st.record);
             }
+            KeyCode::Char('e') => self.next_feel(),
             KeyCode::Char('a') => self.enqueue(),
             KeyCode::Enter => self.enter(),
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Up | KeyCode::Char('k') | KeyCode::PageDown | KeyCode::PageUp => {
@@ -852,16 +1030,17 @@ impl App {
     }
 
     fn volume(&mut self, v: i64) {
+        self.unsaved = Some(Instant::now());
         self.st.volume = v.clamp(0, 100);
         self.player.volume(self.st.volume);
     }
 
     fn seek(&mut self, t: f64) {
-        if self.current().is_none() || self.loading {
+        if self.current().is_none() || self.loading || self.dead {
             return;
         }
-        let t = t.clamp(0.0, (self.dur - 1.0).max(0.0));
-        self.player.seek(t);
+        let t = t.clamp(0.0, if self.dur > 0.0 { (self.dur - 1.0).max(0.0) } else { f64::MAX });
+        self.player.seek(self.key, t);
         (self.time, self.time_at) = (t, Instant::now());
     }
 
@@ -889,7 +1068,7 @@ impl App {
                     Hit::Key(k) => self.key(k, false),
                     Hit::Shelf(row, by) => self.scroll_shelf(row, by * self.home_fit.1.max(1) as isize),
                     Hit::LikeCurrent => self.like(self.current().cloned()),
-                    Hit::Time(t) => self.seek(t),
+                    Hit::Record(on) => self.show_record(on),
                     Hit::Seek => {
                         self.drag = Some((r, hit));
                         self.scrub = Some(share(r) * self.dur);
@@ -937,6 +1116,12 @@ impl App {
         true
     }
 
+    fn show_record(&mut self, on: bool) {
+        self.st.record = on;
+        self.go(View::Playing);
+        self.save();
+    }
+
     /// Scroll the page; the selection comes along only when it would leave the screen.
     fn wheel(&mut self, by: isize) {
         let within = |top: usize, len: usize, fit: usize, at: usize| at.clamp(top, (top + fit.max(1) - 1).max(top)).min(len.saturating_sub(1));
@@ -979,7 +1164,7 @@ impl App {
     fn handle(&mut self, m: Msg) -> bool {
         match m {
             Msg::Term(Event::Key(k)) if k.kind != KeyEventKind::Release => self.key(k.code, k.modifiers.contains(KeyModifiers::CONTROL)),
-            Msg::Term(Event::Paste(s)) if self.typing => self.query.push_str(s.trim()),
+            Msg::Term(Event::Paste(s)) if self.typing => self.query.extend(s.trim().chars().map(|c| if c.is_control() { ' ' } else { c })),
             Msg::Term(Event::Mouse(m)) => return self.mouse(m),
             Msg::Term(e) => return matches!(e, Event::Resize(..)),
             Msg::Sound(e) => return self.sound(e),
@@ -987,12 +1172,16 @@ impl App {
                 self.ready(key, r);
                 self.time_lyrics();
             }
-            Msg::Search(q, r) if q == self.query.trim() => {
+            Msg::Search(q, r) if q == self.asked => {
                 self.searching = false;
                 (self.sel, self.top) = (0, 0);
                 match r {
-                    Ok(r) if r.is_empty() => self.say(tr("Sonuç yok", "Nothing found")),
-                    Ok(r) => self.results = r,
+                    Ok(r) => {
+                        if r.is_empty() {
+                            self.say(tr("Sonuç yok", "Nothing found"));
+                        }
+                        self.results = r;
+                    }
                     Err(e) => self.say(format!("{}: {e}", tr("Arama başarısız", "Search failed"))),
                 }
             }
@@ -1016,12 +1205,13 @@ impl App {
                 self.keep_card();
             }
             Msg::Home(Err(e), _) => self.say(format!("{}: {e}", tr("YouTube Music'e ulaşılamadı", "Could not reach YouTube Music"))),
-            Msg::Page(v, r) => match r {
-                Ok(p) if self.view == v => {
-                    self.toast = None;
+            // Asked for twice, or no longer wanted.
+            Msg::Page(id, _) if self.opening.as_ref() != Some(&id) => return false,
+            Msg::Page(_, r) => match r {
+                Ok(p) => {
+                    (self.toast, self.opening) = (None, None);
                     self.push(p);
                 }
-                Ok(_) => {}
                 Err(e) => self.say(format!("{}: {e}", tr("Açılamadı", "Could not open"))),
             },
             Msg::Lyrics(id, l, cues) => {
@@ -1034,32 +1224,78 @@ impl App {
             Msg::Cover(k, r) => _ = self.covers.insert(k, r.ok().map(Arc::new)),
             Msg::LoggedIn(r) => {
                 match r {
-                    Ok(()) => {
-                        self.logged_in = true;
-                        self.bg(|| Msg::Account(Box::new(net::account())));
-                    }
+                    Ok(()) => self.logged_in = true,
                     Err(e) => self.say(format!("{}: {e}", tr("Google oturumu açılamadı", "Could not sign in"))),
                 }
                 self.fetch_home();
+                self.sync();
             }
-            Msg::Account(r) => match *r {
-                Ok(a) => {
-                    self.st.merge_likes(&a.likes);
-                    self.st.merge_history(&a.history, net::now());
-                    self.playlists = a.playlists;
-                    self.synced = true;
-                    self.say(format!("{}: {} ♥, {} {}", tr("Eşitlendi", "Synced"), a.likes.len(), self.playlists.len(), tr("liste", "playlists")));
-                    self.save();
+            Msg::Connected(r) => {
+                self.connecting = false;
+                match r {
+                    Ok((browser, name)) => {
+                        if self.st.account.as_ref().is_some_and(|a| *a != name) {
+                            self.st.part();
+                        }
+                        (self.st.browser, self.st.account) = (Some(browser), Some(name));
+                        (self.logged_in, self.folder) = (true, 0);
+                        self.save();
+                        self.fetch_home();
+                        self.sync();
+                    }
+                    Err(e) => {
+                        self.say(format!("{}: {e}", tr("Bağlanılamadı", "Could not connect")));
+                        // The place to sign in; after that the same button works.
+                        let _ = std::process::Command::new("xdg-open").arg("https://music.youtube.com").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+                    }
                 }
-                Err(e) => self.say(format!("{}: {e}", tr("Eşitlenemedi", "Could not sync"))),
-            },
+            }
+            Msg::Account(r) => {
+                self.syncing = false;
+                let before = self.synced.replace((Instant::now(), r.is_ok()));
+                match *r {
+                    // Somebody else signed in to that browser: these likes are not theirs.
+                    Ok(a) if self.st.account.as_ref().is_some_and(|n| *n != a.name) => {
+                        (self.logged_in, self.synced, self.folder) = (false, None, 0);
+                        self.playlists.clear();
+                        self.say(format!("{} {}. {}", tr("Tarayıcıdaki hesap değişmiş:", "The browser has another account now:"), a.name, tr("Kitaplık'tan yeniden bağlan", "Connect again in the library")));
+                    }
+                    Ok(a) => {
+                        self.fresh.retain(|f| f.2.elapsed().as_secs() < 300);
+                        let sure: Vec<_> = a.unlisted.into_iter().filter(|u| self.fresh.iter().all(|f| f.0 != *u)).map(|u| (u, true)).chain(self.fresh.iter().map(|f| (f.0.clone(), f.1))).collect();
+                        self.st.merge_likes(&a.likes, &sure);
+                        self.st.merge_history(&a.history, net::now());
+                        self.playlists = a.playlists;
+                        self.st.account = Some(a.name);
+                        self.folder = self.folder.min(self.folders().len() - 1);
+                        if before.is_none_or(|b| !b.1) {
+                            self.say(format!("{}: {} ♥, {} {}", tr("Eşitlendi", "Synced"), self.st.liked.len(), self.playlists.len(), tr("liste", "playlists")));
+                        }
+                        self.save();
+                        self.send_likes();
+                        self.tell();
+                    }
+                    // It is tried again every minute; once is enough to say so.
+                    Err(e) if before.is_none_or(|b| b.1) => self.say(format!("{}: {e}", tr("Eşitlenemedi", "Could not sync"))),
+                    Err(_) => {}
+                }
+            }
             Msg::Liked(id, on, r) => match r {
-                // Before the first sync finishes its list may predate this like.
-                Ok(()) if !self.synced => {}
-                Ok(()) if on => _ = self.st.remote_likes.insert(id),
-                Ok(()) => _ = self.st.remote_likes.remove(&id),
-                Err(e) => self.say(format!("{}: {e}", tr("Beğeni YouTube'a yazılamadı", "Could not save the like on YouTube"))),
+                Ok(()) => {
+                    if on { self.st.remote_likes.insert(id.clone()) } else { self.st.remote_likes.remove(&id) };
+                    self.fresh.retain(|f| f.0 != id);
+                    self.fresh.push((id, on, Instant::now()));
+                    self.unsaved.get_or_insert_with(Instant::now);
+                }
+                Err(_) => self.say(tr("YouTube'a ulaşılamadı; beğeni burada duruyor, sonra gönderilecek", "Could not reach YouTube; the like is kept here and sent later")),
             },
+            Msg::Told(Some(id)) => {
+                if let Some(p) = self.st.plays.iter_mut().find(|p| p.owed && p.id == id) {
+                    p.owed = false;
+                }
+                self.unsaved.get_or_insert_with(Instant::now);
+            }
+            Msg::Told(None) => self.telling = false,
         }
         true
     }
@@ -1100,32 +1336,48 @@ fn save(dir: &Path, st: &State) -> Result<()> {
 
 fn login(mut st: State, dir: &Path, home: &Path, arg: Option<String>) -> Result<()> {
     let specs = arg.map_or_else(|| cookies::browsers(home), |a| vec![a]);
-    let Some(b) = specs.first() else { bail!("{}", tr("tarayıcı bulunamadı; örnek: ezgi giris firefox", "no browser found; example: ezgi login firefox")) };
-    println!("{}: {b}", tr("Tarayıcı oturumu okunuyor", "Reading the browser's session"));
-    let name = net::login(home, b).and_then(|()| net::account_name());
-    let name = name.with_context(|| {
-        let rest: Vec<String> = specs.iter().map(|s| format!("  ezgi {} '{s}'", tr("giris", "login"))).collect();
-        format!("{}\n{}\n", tr("Giriş yapılamadı. Tarayıcıda music.youtube.com oturumun açık olmalı. Başka profil için:", "Could not sign in. You must be signed in to music.youtube.com in the browser. For another profile:"), rest.join("\n"))
-    })?;
-    st.browser = Some(b.clone());
+    println!("{}", tr("Tarayıcı oturumu okunuyor…", "Reading the browser's session…"));
+    let (browser, name) = net::connect(home, &specs).with_context(|| tr("Giriş yapılamadı. Tarayıcıda music.youtube.com oturumun açık olmalı. Belli bir tarayıcı için: ezgi giris firefox", "Could not sign in. You must be signed in to music.youtube.com in the browser. For a certain browser: ezgi login firefox"))?;
+    if st.account.as_ref().is_some_and(|a| *a != name) {
+        st.part();
+    }
+    (st.browser, st.account) = (Some(browser), Some(name.clone()));
     save(dir, &st)?;
     println!("{}: {name}", tr("Giriş tamam", "Signed in as"));
     Ok(())
 }
 
-fn run(mut term: ratatui::DefaultTerminal, app: &mut App, rx: &Receiver<Msg>) -> Result<()> {
+/// Standard output passes on every kilobyte; this one waits for the whole picture.
+type Screen = ratatui::Terminal<screen::Thrifty<std::io::BufWriter<std::io::Stdout>>>;
+
+fn run(mut term: Screen, app: &mut App, rx: &Receiver<Msg>) -> Result<()> {
     let mut dirty = true;
     let mut drawn = Instant::now();
+    let mut ground = None;
     while !app.quit {
         if app.toast.as_ref().is_some_and(|t| t.1.elapsed().as_secs() >= 5) {
             app.toast = None;
             dirty = true;
+        }
+        if app.unsaved.is_some_and(|t| t.elapsed().as_secs() >= 2) {
+            app.unsaved = None;
+            app.save();
+        }
+        if app.sync_due() {
+            app.sync();
         }
         let moving = app.on_stage() && !app.paused && !app.loading && app.current().is_some();
         if std::mem::take(&mut dirty) {
             // The terminal shows the whole picture at once, never half of one.
             execute!(std::io::stdout(), BeginSynchronizedUpdate)?;
             term.draw(|f| ui::draw(f, app))?;
+            // The rim of the window, where no letter fits, belongs to the terminal: same colour.
+            let now = app.stage.inks().ground;
+            if ground.replace(now) != Some(now)
+                && let Color::Rgb(r, g, b) = now
+            {
+                execute!(std::io::stdout(), Print(format!("\x1b]11;rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\")))?;
+            }
             execute!(std::io::stdout(), EndSynchronizedUpdate)?;
             drawn = Instant::now();
         }
@@ -1176,7 +1428,14 @@ fn draws_octants(answer: &str) -> bool {
 }
 
 fn main() -> Result<()> {
-    let home = PathBuf::from(std::env::var("HOME").context("HOME tanımlı değil")?);
+    TURKISH.store(speaks_turkish(None), Ordering::Relaxed);
+    let mut args = std::env::args().skip(1).peekable();
+    // Works while another copy is playing.
+    if args.peek().is_some_and(|a| a == "--version" || a == "-V") {
+        println!("ezgi {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    let home = PathBuf::from(std::env::var("HOME").context(tr("HOME tanımlı değil", "HOME is not set"))?);
     let data = std::env::var("XDG_DATA_HOME").map_or(home.join(".local/share"), PathBuf::from);
     let dir = data.join("ezgi");
     std::fs::create_dir_all(&dir)?;
@@ -1186,13 +1445,12 @@ fn main() -> Result<()> {
         bail!("{}", tr("ezgi zaten açık", "ezgi is already running"));
     }
     let mut st = load(&dir)?;
-    let _ = TURKISH.set(speaks_turkish(st.lang.as_deref()));
-    let mut args = std::env::args().skip(1);
+    TURKISH.store(speaks_turkish(st.lang.as_deref()), Ordering::Relaxed);
     match args.next().as_deref() {
         None => {}
         Some("giris" | "login") => return login(st, &dir, &home, args.next()),
         Some("cikis" | "logout") => {
-            st.browser = None;
+            st.part();
             save(&dir, &st)?;
             println!("{}", tr("Google bağlantısı kaldırıldı. Beğenilerin ve geçmişin bu bilgisayarda duruyor.", "Signed out. Your likes and history stay on this computer."));
             return Ok(());
@@ -1201,10 +1459,6 @@ fn main() -> Result<()> {
             st.lang = args.next();
             return save(&dir, &st);
         }
-        Some("--version" | "-V") => {
-            println!("ezgi {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
-        }
         Some(_) => {
             println!("{}", tr("ezgi                    müzik çaları aç\nezgi giris [tarayıcı]   tarayıcıdaki YouTube oturumunu kullan\nezgi cikis              Google bağlantısını kaldır\nezgi dil en|tr          arayüz dilini seç", "ezgi                    open the player\nezgi login [browser]    use the YouTube session of your browser\nezgi logout             forget it\nezgi lang en|tr         language of the interface"));
             return Ok(());
@@ -1212,13 +1466,14 @@ fn main() -> Result<()> {
     }
     let (tx, rx) = channel();
     let mut app = App::new(st, dir, &home, tx.clone())?;
-    let term = ratatui::init();
+    ratatui::init();
+    let term = Screen::new(screen::Thrifty::new(std::io::BufWriter::with_capacity(1 << 18, std::io::stdout())))?;
     app.octants = octants().unwrap_or(false);
-    execute!(std::io::stdout(), EnableMouseCapture)?;
+    execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
     // ratatui restores the screen after a crash, but not the mouse.
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| {
-        let _ = execute!(std::io::stdout(), DisableMouseCapture);
+        let _ = execute!(std::io::stdout(), OLD_GROUND, DisableMouseCapture, DisableBracketedPaste);
         hook(i);
     }));
     std::thread::spawn(move || {
@@ -1229,7 +1484,7 @@ fn main() -> Result<()> {
         }
     });
     let r = run(term, &mut app, &rx);
-    let _ = execute!(std::io::stdout(), DisableMouseCapture);
+    let _ = execute!(std::io::stdout(), OLD_GROUND, DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
     r
 }
@@ -1238,13 +1493,234 @@ fn main() -> Result<()> {
 mod tests {
     #[test]
     fn a_wave_is_as_long_as_the_song_not_as_what_was_heard() {
-        use crate::wave;
+
         // Ten seconds of twenty heard: quiet, then loud.
         let levels: Vec<_> = (0..100).map(|i| [if i < 50 { -40.0 } else { -20.0 }; crate::ear::BANDS]).collect();
         let w = wave(&levels, 0.1, 20.0, 4);
         assert!(w[0] < 0.05 && w[1] == 1.0 && w[2] == 0.0 && w[3] == 0.0, "{w:?}");
         assert_eq!(wave(&[], 0.0, 0.0, 3), [0.0; 3]);
         assert!(wave(&levels, 0.1, 5.0, 0).is_empty());
+    }
+
+    use super::*;
+
+    fn song(id: &str) -> Track {
+        Track { id: id.into(), title: format!("Şarkı {id}"), artist: "Biri".into(), ..Default::default() }
+    }
+
+    /// Three songs without a length, the first one playing. Nothing reaches the network: the ids
+    /// are files that do not exist.
+    fn app(dir: &str) -> (App, Receiver<Msg>) {
+        let dir = std::env::temp_dir().join(format!("ezgi-{}-{dir}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, rx) = channel();
+        let mut a = App::bare(State::default(), dir, vec![], tx).unwrap();
+        a.play_list(["/yok/1", "/yok/2", "/yok/3"].map(song).into(), 0);
+        (a, rx)
+    }
+
+    fn time(key: u64, t: f64) -> Msg {
+        Msg::Sound(sound::Event::Time { key, t, playing: true })
+    }
+
+    #[test]
+    fn every_song_heard_is_in_the_history() {
+        let (mut a, _rx) = app("gecmis");
+        a.save(); // forgets songs that were not played yet
+        a.dur = 200.0;
+        a.handle(time(a.key, 40.0));
+        assert_eq!(a.st.history().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["/yok/1"]);
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+
+    #[test]
+    fn the_next_song_knows_its_length() {
+        let (mut a, _rx) = app("sure");
+        let u = a.upcoming.as_mut().unwrap();
+        u.secs = 180.0;
+        let key = u.key;
+        a.handle(time(key, 0.1));
+        assert_eq!((a.pos, a.dur, a.current().unwrap().secs), (Some(1), 180.0, 180));
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+
+    #[test]
+    fn news_about_a_song_that_was_left_changes_nothing() {
+        let (mut a, _rx) = app("eski");
+        let old = a.key;
+        a.step(1);
+        assert!(!a.handle(Msg::Sound(sound::Event::Ended(old))) && !a.handle(Msg::Sound(sound::Event::Failed(old, String::new()))));
+        assert_eq!(a.pos, Some(1));
+        // After the last one nothing is waited for any more.
+        a.step(1);
+        let last = a.key;
+        a.step(1);
+        assert!(a.pos.is_none() && !a.loading && a.key != last);
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+
+    #[test]
+    fn stops_when_nothing_can_be_played() {
+        let (mut a, _rx) = app("bozuk");
+        for _ in 0..6 {
+            let key = a.key;
+            a.handle(Msg::Ready(key, Err(anyhow::anyhow!("yok"))));
+        }
+        assert!(a.dead && a.paused && !a.loading && a.pos == Some(2));
+        a.key(KeyCode::Char(' '), false);
+        assert!(a.loading && !a.paused);
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+
+    #[test]
+    fn a_broken_line_does_not_start_the_song_over() {
+        let (mut a, _rx) = app("hat");
+        a.handle(time(a.key, 90.0));
+        a.handle(Msg::Sound(sound::Event::Failed(a.key, "ağ".into())));
+        assert_eq!((a.pos, a.resume.round()), (Some(0), 90.0));
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+
+    #[test]
+    fn a_search_ends_even_if_something_else_is_typed() {
+        let (mut a, _rx) = app("ara");
+        (a.asked, a.query, a.searching, a.results) = ("bir".into(), "bir iki".into(), true, vec![song("/x")]);
+        a.handle(Msg::Search("bir".into(), Ok(vec![])));
+        assert!(!a.searching && a.results.is_empty());
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+
+    #[test]
+    fn the_switch_has_the_lyrics_left_and_the_record_right() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let (mut a, _rx) = app("salter");
+        let untimed = lyrics::Line { at: -1.0, text: "söz".into(), ..Default::default() };
+        a.lyrics = Lyrics { lines: vec![untimed], ..Default::default() };
+        let mut term = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        term.draw(|f| ui::draw(f, &mut a)).unwrap();
+        let side = |a: &App, on: bool| a.hits.iter().find(|h| h.1 == Hit::Record(on)).unwrap().0;
+        assert_eq!(side(&a, false).right(), side(&a, true).x);
+        // From another page, a side opens what is written on it; the record needs no times.
+        let at = side(&a, true);
+        a.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: at.x + 1, row: at.y + 1, modifiers: KeyModifiers::NONE });
+        assert!(a.view == View::Playing && a.st.record && a.on_stage());
+        a.key(KeyCode::Char('s'), false);
+        assert!(!a.st.record && !a.on_stage());
+        a.key(KeyCode::Char('s'), false);
+        a.go(View::Home);
+        a.key(KeyCode::Char('s'), false);
+        assert!(a.view == View::Playing && !a.st.record);
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+
+    #[test]
+    fn the_pages_leave_room_for_the_song() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let (mut a, _rx) = app("sekme");
+        for w in 80..=220 {
+            let mut term = Terminal::new(TestBackend::new(w, 30)).unwrap();
+            for view in VIEWS {
+                a.view = view;
+                term.draw(|f| ui::draw(f, &mut a)).unwrap();
+                let song = a.hits.iter().find(|h| h.1 == Hit::Seek).unwrap().0;
+                assert!(song.width >= 20, "{w}: {song}");
+                let tabs = a.hits.iter().filter(|h| matches!(h.1, Hit::View(_))).count();
+                assert_eq!(tabs, if w >= 82 { 5 } else { 0 }, "{w}");
+            }
+        }
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+
+    #[test]
+    fn a_page_opens_once() {
+        let (mut a, _rx) = app("sayfa");
+        a.opening = Some("VLx".into());
+        for _ in 0..2 {
+            a.handle(Msg::Page("VLx".into(), Ok(Page::Songs("x".into(), vec![]))));
+        }
+        assert_eq!(a.pages.len(), 1);
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+
+    #[test]
+    fn every_view_draws_in_any_window() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let (mut a, _rx) = app("boy");
+        a.home = vec![Shelf { title: "Raf".into(), cards: (0..9).map(|i| Card::Song(song(&format!("/yok/{i}")))).collect(), from: 0 }];
+        a.results = a.q.iter().map(|i| i.t.clone()).collect();
+        for (w, h) in (1..12).flat_map(|w| (1..12).map(move |h| (w, h))).chain([(1, 60), (30, 1), (30, 2), (30, 3), (69, 16), (70, 21), (200, 3), (200, 4), (180, 45)]) {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            for view in VIEWS {
+                for (full, record) in [(false, false), (true, false), (false, true)] {
+                    (a.view, a.full, a.st.record) = (view, full, record);
+                    term.draw(|f| ui::draw(f, &mut a)).unwrap();
+                }
+            }
+        }
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+
+    /// Time for a whole window: cargo test --profile quick window -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn window_speed() {
+        use ratatui::backend::Backend;
+        use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
+        let (mut a, _rx) = app("hiz");
+        a.view = View::Playing;
+        (a.loading, a.dur) = (false, 200.0);
+        a.q[0].t.art = "x".into();
+        let cover = Arc::new(RgbImage::from_fn(128, 128, |x, y| image::Rgb([x as u8, y as u8, 90])));
+        a.covers.insert(("x".into(), 128), Some(cover));
+        *a.heard.lock().unwrap() = (0.023, (0..8600).map(|i| [-20.0 - (i % 9) as f32; ear::BANDS]).collect(), Some(Feel { kind: feel::Kind::Dance, bpm: Some(113.0) }));
+        let words = "never gonna give you up|seni çok seviyorum|güneş parlıyor|yağmur yağıyor|gece yıldızlar|ben sana ne yaptım söyle|hey sen|kar yağıyor|ateşler yandı|deniz dalgalı";
+        let lines = words.split('|').enumerate().map(|(n, l)| {
+            let at = 1.0 + n as f64 * 3.0;
+            lyrics::Line { at, end: Some(at + 2.5), text: l.into(), words: l.split(' ').enumerate().map(|(i, w)| (at + i as f64 * 0.4, w.into())).collect() }
+        });
+        a.lyrics = Lyrics { lines: lines.collect(), lang: "tr".into(), ..Default::default() };
+        a.cues = stage::cues(&a.lyrics);
+        let mut term = Terminal::new(TestBackend::new(180, 45)).unwrap();
+        for (name, full, record) in [("whole", false, false), ("lyrics only", true, false), ("record", false, true)] {
+            (a.full, a.st.record) = (full, record);
+            let (mut old, mut draw, mut diff, mut write, mut out) = (Buffer::empty(Rect::new(0, 0, 180, 45)), 0.0, 0.0, 0.0, vec![]);
+            let n = 1000;
+            for i in 0..n {
+                (a.time, a.time_at) = (i as f64 / 30.0, Instant::now());
+                let from = Instant::now();
+                let mut new = Buffer::empty(old.area);
+                term.draw(|f| {
+                    ui::draw(f, &mut a);
+                    draw += from.elapsed().as_secs_f64();
+                    new.clone_from(f.buffer_mut());
+                }).unwrap();
+                let from = Instant::now();
+                let d = old.diff(&new);
+                diff += from.elapsed().as_secs_f64();
+                let from = Instant::now();
+                screen::Thrifty::new(&mut out).draw(d.into_iter()).unwrap();
+                write += from.elapsed().as_secs_f64();
+                old = new;
+            }
+            let ms = |t: f64| t * 1000.0 / n as f64;
+            println!("{name:12} draw {:.2} ms, diff {:.2} ms, write {:.2} ms, {} KB", ms(draw), ms(diff), ms(write), out.len() / n / 1024);
+        }
+    }
+
+    #[test]
+    fn a_song_moves_as_it_sounds_until_told_otherwise() {
+        use feel::Kind;
+        let (mut a, _rx) = app("hava");
+        assert_eq!(a.feel(), (Feel::default(), false));
+        a.heard.lock().unwrap().2 = Some(Feel { kind: Kind::Dance, bpm: Some(120.0) });
+        assert_eq!(a.feel(), (Feel { kind: Kind::Dance, bpm: Some(120.0) }, false));
+        for k in feel::KINDS {
+            a.key(KeyCode::Char('e'), false);
+            assert_eq!(a.feel(), (Feel { kind: k, bpm: Some(120.0) }, true));
+        }
+        a.key(KeyCode::Char('e'), false);
+        assert!(a.feel().0.kind == Kind::Dance && !a.feel().1 && a.st.feels.is_empty());
+        std::fs::remove_dir_all(&a.dir).unwrap();
     }
 
     #[test]

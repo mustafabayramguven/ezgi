@@ -49,7 +49,7 @@ pub fn read(home: &Path, spec: &str) -> Result<Vec<(String, String)>> {
     let (kind, profile) = spec.split_once(':').map_or((spec, None), |(k, p)| (k, Some(p)));
     // yt-dlp wanted to be told the keyring ("brave+gnomekeyring"), and such a setting may still be stored.
     let kind = kind.split('+').next().unwrap_or(kind).to_lowercase();
-    ensure!(FOLDERS.iter().any(|f| f.0 == kind), "'{kind}' desteklenmiyor; firefox, chrome, chromium, brave, vivaldi, edge, opera, librewolf, zen veya floorp yaz");
+    ensure!(FOLDERS.iter().any(|f| f.0 == kind), "'{kind}' {}", tr("desteklenmiyor; firefox, chrome, chromium, brave, vivaldi, edge, opera, librewolf, zen veya floorp yaz", "is not supported; use firefox, chrome, chromium, brave, vivaldi, edge, opera, librewolf, zen or floorp"));
     let roots = roots(home).into_iter().filter(|r| r.0 == kind).map(|r| r.1);
     let places: Vec<PathBuf> = match profile {
         Some(p) if p.contains('/') => vec![p.into()],
@@ -628,7 +628,7 @@ mod tests {
         assert_eq!(all, [format!("brave:{}", p.display()), format!("opera:{}", empty.display())]);
         assert!(read(&home.0, "opera").unwrap_err().to_string().contains("no YouTube session"));
         assert!(read(&home.0, "chrome").unwrap_err().to_string().contains("not found"));
-        assert!(read(&home.0, "safari").unwrap_err().to_string().contains("desteklenmiyor"));
+        assert!(read(&home.0, "safari").unwrap_err().to_string().contains("not supported"));
     }
 
     #[test]

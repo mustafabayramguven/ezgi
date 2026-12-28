@@ -1,0 +1,20 @@
+#!/bin/sh
+# ezgi lives in a terminal. Opened with a click there is none, so find one and start again inside it.
+here=$(dirname "$(readlink -f "$0")")
+if [ -t 1 ] || [ $# -gt 0 ]; then exec "$here/usr/bin/ezgi" "$@"; fi
+app=${APPIMAGE:-$here/usr/bin/ezgi}
+has() { command -v "$1" >/dev/null 2>&1; }
+has xdg-terminal-exec && exec xdg-terminal-exec "$app"
+has foot && exec foot "$app"
+has kitty && exec kitty "$app"
+has ghostty && exec ghostty -e "$app"
+has alacritty && exec alacritty -e "$app"
+has wezterm && exec wezterm start -- "$app"
+has konsole && exec konsole -e "$app"
+has ptyxis && exec ptyxis -- "$app"
+has gnome-terminal && exec gnome-terminal -- "$app"
+has kgx && exec kgx -e "$app"
+has xfce4-terminal && exec xfce4-terminal -x "$app"
+has xterm && exec xterm -e "$app"
+has notify-send && notify-send ezgi "No terminal found. Run it from one: $app"
+exit 1

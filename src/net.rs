@@ -2,27 +2,34 @@
 use crate::cookies;
 use crate::state::Track;
 use crate::tr;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use image::RgbImage;
 use serde_json::{Value, json};
 use std::path::Path;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const YTM: &str = "https://music.youtube.com";
+const BROWSER: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
 const SONGS_ONLY: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA==";
 
 const VIDEOS_ONLY: &str = "EgWKAQIQAWoKEAkQChAFEAMQBA==";
 
 pub static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).build().into());
-static SESSION: OnceLock<Session> = OnceLock::new();
+static SESSION: RwLock<Option<Arc<Session>>> = RwLock::new(None);
 
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 pub fn logged_in() -> bool {
-    SESSION.get().is_some()
+    SESSION.read().unwrap().is_some()
+}
+
+/// Headers that say whose request it is.
+fn signed<B>(req: ureq::RequestBuilder<B>) -> Result<ureq::RequestBuilder<B>> {
+    let s = SESSION.read().unwrap().clone().context(tr("YouTube oturumu yok", "not signed in"))?;
+    Ok(req.header("Cookie", &s.cookie).header("Authorization", s.auth(now())).header("X-Goog-AuthUser", "0"))
 }
 
 // ---------- YouTube Music ----------
@@ -39,10 +46,9 @@ pub fn call_as(client: &str, endpoint: &str, mut body: Value, account: bool) -> 
     let mut req = HTTP
         .post(format!("{YTM}/youtubei/v1/{endpoint}?prettyPrint=false{more}"))
         .header("Origin", YTM)
-        .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0");
+        .header("User-Agent", BROWSER);
     if account {
-        let s = SESSION.get().context(tr("YouTube oturumu yok", "not signed in"))?;
-        req = req.header("Cookie", &s.cookie).header("Authorization", s.auth(now())).header("X-Goog-AuthUser", "0");
+        req = signed(req)?;
     }
     Ok(req.send_json(&body)?.body_mut().read_json()?)
 }
@@ -132,6 +138,8 @@ pub struct Said {
     /// As YouTube itself wrote them down by listening, every word with its second.
     pub words: Vec<(f64, String)>,
     pub lang: String,
+    /// Subtitles that a person wrote.
+    pub written: Vec<String>,
     /// The text below the video.
     pub about: String,
 }
@@ -140,33 +148,46 @@ pub fn captions(id: &str) -> Result<Said> {
     let v = player("player", json!({"videoId": id, "contentCheckOk": true, "racyCheckOk": true}), &visitor()?)?;
     let tracks = v["captions"]["playerCaptionsTracklistRenderer"]["captionTracks"].as_array().cloned().unwrap_or_default();
     let about = v["videoDetails"]["shortDescription"].as_str().unwrap_or("").to_string();
-    // The one made by listening; others may be translations.
-    let Some(t) = tracks.iter().find(|t| t["kind"] == "asr") else { return Ok(Said { about, ..Default::default() }) };
-    let url = t["baseUrl"].as_str().unwrap_or("");
-    let list: Value = serde_json::from_slice(&bytes_within(&format!("{url}&fmt=json3"), 10)?)?;
-    Ok(Said { words: caption_words(&list), lang: t["languageCode"].as_str().unwrap_or("").into(), about })
+    let get = |t: &Value| -> Result<Value> { Ok(serde_json::from_slice(&bytes_within(&format!("{}&fmt=json3", t["baseUrl"].as_str().unwrap_or("")), 10)?)?) };
+    // The one made by listening says which language is sung; the others may be translations.
+    let (by_ear, by_hand): (Vec<&Value>, Vec<&Value>) = tracks.iter().partition(|t| t["kind"] == "asr");
+    let hand = match (by_ear.first(), &by_hand[..]) {
+        (Some(e), all) => all.iter().find(|t| t["languageCode"] == e["languageCode"]).copied(),
+        (None, [one]) => Some(*one),
+        _ => None,
+    };
+    let hand_list = hand.and_then(|t| get(t).ok());
+    let written = hand_list.iter().flat_map(|l| l["events"].as_array().into_iter().flatten()).map(|e| event_words(e).into_iter().map(|w| w.1).collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).collect();
+    let Some(t) = by_ear.first().copied().or(hand) else { return Ok(Said { about, ..Default::default() }) };
+    let words = match hand_list {
+        Some(l) if by_ear.is_empty() => caption_words(&l),
+        _ => caption_words(&get(t)?),
+    };
+    Ok(Said { words, lang: t["languageCode"].as_str().unwrap_or("").into(), written, about })
 }
 
 fn caption_words(list: &Value) -> Vec<(f64, String)> {
+    list["events"].as_array().into_iter().flatten().flat_map(event_words).collect()
+}
+
+fn event_words(e: &Value) -> Vec<(f64, String)> {
     let mut out = vec![];
-    for e in list["events"].as_array().into_iter().flatten() {
-        for s in e["segs"].as_array().into_iter().flatten() {
-            let at = e["tStartMs"].as_f64().unwrap_or(0.0) + s["tOffsetMs"].as_f64().unwrap_or(0.0);
-            // "[Müzik]" is not sung and ">>" only says that somebody else goes on.
-            let mut said = String::new();
-            let mut depth = 0;
-            for c in s["utf8"].as_str().unwrap_or("").chars() {
-                match c {
-                    '[' | '(' => depth += 1,
-                    ']' | ')' => depth -= 1,
-                    c if depth <= 0 && c != '>' => said.push(c),
-                    _ => {}
-                }
+    for s in e["segs"].as_array().into_iter().flatten() {
+        let at = e["tStartMs"].as_f64().unwrap_or(0.0) + s["tOffsetMs"].as_f64().unwrap_or(0.0);
+        // "[Müzik]" is not sung and ">>" only says that somebody else goes on.
+        let mut said = String::new();
+        let mut depth = 0;
+        for c in s["utf8"].as_str().unwrap_or("").chars() {
+            match c {
+                '[' | '(' => depth += 1,
+                ']' | ')' => depth -= 1,
+                c if depth <= 0 && c != '>' => said.push(c),
+                _ => {}
             }
-            let words = said.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric));
-            // Mostly there is one word; more follow each other at an ordinary pace.
-            out.extend(words.enumerate().map(|(i, w)| (at / 1000.0 + i as f64 * 0.3, w.to_string())));
         }
+        let words = said.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric));
+        // Mostly there is one word; more follow each other at an ordinary pace.
+        out.extend(words.enumerate().map(|(i, w)| (at / 1000.0 + i as f64 * 0.3, w.to_string())));
     }
     out
 }
@@ -334,7 +355,10 @@ impl Session {
 }
 
 pub struct Account {
+    pub name: String,
     pub likes: Vec<Track>,
+    /// Liked as well, but not on the list: YouTube Music leaves out what it does not take for music.
+    pub unlisted: Vec<String>,
     pub history: Vec<Track>,
     /// (title, page id)
     pub playlists: Vec<(String, String)>,
@@ -346,22 +370,57 @@ pub fn login(home: &Path, browser: &str) -> Result<()> {
     let one = |n: &str| jar.iter().find(|c| c.0 == n).map(|c| c.1.clone());
     let sapisid = one("__Secure-3PAPISID").or_else(|| one("SAPISID")).context(tr("bu tarayıcıda açık bir YouTube oturumu bulunamadı", "no YouTube session found in this browser"))?;
     let cookie = jar.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ");
-    let _ = SESSION.set(Session { cookie, sapisid });
+    *SESSION.write().unwrap() = Some(Arc::new(Session { cookie, sapisid }));
     Ok(())
 }
 
-pub fn account_name() -> Result<String> {
-    let v = call("account/account_menu", json!({}), true)?;
-    let name = all(&v, "accountName").iter().flat_map(|n| runs(n)).map(text).next().map(String::from);
-    name.context(tr("YouTube oturumu geçersiz, tarayıcıda yeniden giriş yap", "the YouTube session has expired, sign in again in the browser"))
+/// Look for a session in these browsers, the first one that YouTube still accepts. Gives the
+/// browser and the name of the account.
+pub fn connect(home: &Path, browsers: &[String]) -> Result<(String, String)> {
+    let mut why = None;
+    for b in browsers {
+        match login(home, b).and_then(|()| account_name()) {
+            Ok(name) => return Ok((b.clone(), name)),
+            Err(e) => why = why.or(Some(e)),
+        }
+    }
+    *SESSION.write().unwrap() = None;
+    Err(why.unwrap_or_else(|| anyhow!("{}", tr("tarayıcı bulunamadı", "no browser found"))))
 }
 
-pub fn account() -> Result<Account> {
+/// Whose session it is; None if YouTube does not accept it any more.
+fn who() -> Result<Option<String>> {
+    let v = match call("account/account_menu", json!({}), true) {
+        Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(401 | 403))) => return Ok(None),
+        v => v?,
+    };
+    Ok(all(&v, "accountName").iter().flat_map(|n| runs(n)).map(text).next().map(String::from))
+}
+
+fn account_name() -> Result<String> {
+    who()?.context(tr("YouTube oturumu geçersiz, tarayıcıda yeniden giriş yap", "the YouTube session has expired, sign in again in the browser"))
+}
+
+/// Everything on the account. `browser` is read again if its session has moved on since.
+/// `known`: songs that were liked there the last time.
+pub fn account(home: &Path, browser: &str, known: &[String]) -> Result<Account> {
     // An expired session answers with empty lists, which must not look like "no likes".
-    account_name()?;
+    let name = match who()? {
+        Some(n) => n,
+        None => {
+            login(home, browser)?;
+            account_name()?
+        }
+    };
     let playlists = call("browse", json!({"browseId": "FEmusic_liked_playlists"}), true)?;
+    let likes = playlist("VLLM", true)?;
+    // shortcut: asks about 30 songs at most and believes the best of the rest.
+    let gone = known.iter().filter(|id| likes.iter().all(|t| t.id != **id)).enumerate();
+    let unlisted = gone.filter_map(|(n, id)| if n >= 30 { Some(Ok(id.clone())) } else { liked(id).map(|l| l.then(|| id.clone())).transpose() }).collect::<Result<_>>()?;
     Ok(Account {
-        likes: playlist("VLLM", true)?,
+        name,
+        likes,
+        unlisted,
         history: rows(&call("browse", json!({"browseId": "FEmusic_history"}), true)?),
         playlists: all(&playlists, "musicTwoRowItemRenderer")
             .into_iter()
@@ -373,8 +432,26 @@ pub fn account() -> Result<Account> {
     })
 }
 
+/// Whether the account likes this song. A song that is gone keeps what it had.
+fn liked(id: &str) -> Result<bool> {
+    let v = call("next", json!({"videoId": id}), true)?;
+    let b = all(&v, "likeButtonRenderer").into_iter().find(|b| b["target"]["videoId"] == id);
+    Ok(b.is_none_or(|b| b["likeStatus"] == "LIKE"))
+}
+
 pub fn like(id: &str, on: bool) -> Result<()> {
     call(if on { "like/like" } else { "like/removelike" }, json!({"target": {"videoId": id}}), true)?;
+    Ok(())
+}
+
+/// Put a song into the account's history, the way the web page does when it starts to play.
+pub fn played(id: &str) -> Result<()> {
+    let v = call("player", json!({"videoId": id}), true)?;
+    // A song that is gone has no such address, and the cookies are for YouTube only.
+    let Some(url) = v["playbackTracking"]["videostatsPlaybackUrl"]["baseUrl"].as_str().filter(|u| u.starts_with("https://s.youtube.com/")) else { return Ok(()) };
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let once = &sha1_smol::Sha1::from(format!("{id}{stamp}")).digest().to_string()[..16];
+    signed(HTTP.get(format!("{url}&ver=2&c=WEB_REMIX&cpn={once}")).header("User-Agent", BROWSER))?.call()?;
     Ok(())
 }
 
@@ -475,6 +552,17 @@ pub fn clean_title(t: &str) -> String {
 }
 
 pub fn cover(url: &str, px: u32) -> Result<RgbImage> {
+    // It is asked for once only, so a line that is down for a moment must not cost the picture.
+    for wait in [1, 5, 20] {
+        if let Ok(c) = cover_once(url, px) {
+            return Ok(c);
+        }
+        std::thread::sleep(Duration::from_secs(wait));
+    }
+    cover_once(url, px)
+}
+
+fn cover_once(url: &str, px: u32) -> Result<RgbImage> {
     let base = url.split_once("=w").filter(|_| url.contains("googleusercontent.com")).map(|u| u.0);
     let url = base.map_or(url.to_string(), |b| format!("{b}=w{0}-h{0}-l90-rj", if px > 40 { 544 } else { 120 }));
     let bytes = HTTP.get(url).call()?.body_mut().read_to_vec()?;
@@ -567,6 +655,15 @@ mod tests {
         assert_eq!((w[0].0, w[2].0), (1.0, 1.9));
     }
 
+    /// Whether YouTube Music answers a search: cargo test search_answers -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn search_answers() {
+        for (what, r) in [("songs", search("Semiramis Pekkan Çöpçatan")), ("videos", videos("Semiramis Pekkan Çöpçatan"))] {
+            println!("{what}: {:?}", r.map(|r| r.iter().take(4).map(|t| format!("{} {} - {} {} s", t.id, t.artist, t.title, t.secs)).collect::<Vec<_>>()));
+        }
+    }
+
     /// IDS="a b" cargo test captions_come -- --ignored --nocapture
     #[test]
     #[ignore]
@@ -576,6 +673,31 @@ mod tests {
         }
         for t in videos("Zeynep Elimden Bir Şey Gelmez").unwrap().iter().take(5).chain(videos("kibar gelin").unwrap().iter().take(6)) {
             println!("{} {} | {} | {}", t.id, t.secs, t.artist, t.title);
+        }
+    }
+
+    /// What the account in a browser answers: BROWSER=brave cargo test account_answers -- --ignored --nocapture
+    /// WRITE=1 also likes the newest like once more and plays the last song again.
+    #[test]
+    #[ignore]
+    fn account_answers() {
+        let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+        let browser = std::env::var("BROWSER").unwrap();
+        crate::TURKISH.store(crate::speaks_turkish(None), std::sync::atomic::Ordering::Relaxed);
+        login(&home, &browser).unwrap();
+        // KNOWN="a b": songs that were liked before.
+        let known: Vec<String> = std::env::var("KNOWN").unwrap_or_default().split_whitespace().map(String::from).collect();
+        let a = account(&home, &browser, &known).unwrap();
+        println!("{} likes, {} played, {} playlists, unlisted {:?}", a.likes.len(), a.history.len(), a.playlists.len(), a.unlisted);
+        println!("the newest like is one: {:?}, a radio song is one: {:?}", liked(&a.likes[0].id), a.history.iter().find(|t| a.likes.iter().all(|l| l.id != t.id)).map(|t| liked(&t.id)));
+        if std::env::var("WRITE").is_ok() {
+            like(&a.likes[0].id, true).unwrap();
+            // The second newest comes to the top if it worked.
+            let t = &a.history[1];
+            played(&t.id).unwrap();
+            std::thread::sleep(Duration::from_secs(6));
+            let b = account(&home, &browser, &[]).unwrap();
+            println!("likes the same: {}, played song on top: {}", a.likes.iter().map(|t| &t.id).eq(b.likes.iter().map(|t| &t.id)), b.history[0].id == t.id);
         }
     }
 

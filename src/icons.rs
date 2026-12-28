@@ -53,6 +53,19 @@ fn heart() -> Stroke {
 }
 
 impl Icon {
+    /// The closed lines that a second colour fills.
+    pub fn body(self) -> Vec<Stroke> {
+        let mut lines = self.strokes();
+        match self {
+            Icon::Flake | Icon::Waves => vec![],
+            Icon::Plane => vec![vec![(1.0, -0.8), (-0.75, -0.1), (-0.15, 0.2), (0.3, 0.75)]],
+            Icon::House => vec![vec![(-1.0, 0.0), (0.0, -0.9), (1.0, 0.0), (0.72, 0.0), (0.72, 0.9), (-0.72, 0.9), (-0.72, 0.0)]],
+            Icon::Eye => vec![lines.drain(..2).flatten().collect()],
+            Icon::Note => vec![lines.remove(0), lines.remove(1), vec![(-0.32, -0.7), (0.78, -0.95), (0.78, -0.61), (-0.32, -0.36)]],
+            _ => lines.drain(..1).collect(),
+        }
+    }
+
     pub fn strokes(self) -> Vec<Stroke> {
         match self {
             Icon::Heart => vec![heart()],

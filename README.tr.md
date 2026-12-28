@@ -7,20 +7,30 @@ Terminalde YouTube Music, hareketli şarkı sözleriyle.
 ![Sahnede şarkı sözleri](resim/sahne.gif)
 
 - **Senin YouTube Music'in.** Ana sayfa kendi sayfan: yeniden dinle, hızlı seçimler, mix'ler, listeler, albümler, sanatçılar, beğeniler ve radyo. Hesap açmadan da çalışır.
-- **Önce sözler.** Kelimeler pencereyi bir afiş gibi doldurur: önce içi boştur, söylendikçe dolar; sesi izleyen şeritlerin ya da kapağın bir rengine bürünen sayfanın üstünde durur. Anlamları da görünür: ateş yanar, kar yağar, yanlarına bir kalp, bir ay ya da kâğıttan bir uçak çizilir. Kimse söylemezken kapak, sesin ortasında plak gibi döner.
+- **Önce sözler.** Kelimeler pencereyi bir afiş gibi doldurur: önce içi boştur, söylendikçe dolar; sesi izleyen şeritlerin ya da kapağın bir rengine bürünen sayfanın üstünde durur. Anlamları da görünür: ateş yanar, kar yağar, yanlarına iki renkle bir kalp, bir ay ya da kâğıttan bir uçak çizilir. Kimse söylemezken kapak, sesin ortasında plak gibi döner.
+- **Şarkı gibi hareket eder.** ezgi şarkının temposunu ve karakterini duyar. Sakin şarkıda sayfalar birbirinin içinde erir, kıvrak şarkıda basla salınır, sert şarkıda çarpar.
 - **Her şarkı.** Bir şarkının sözlerini kimse zamanlamamışsa ezgi şarkıyı dinler ve hangi satırın ne zaman söylendiğini kendisi bulur. Bunun için şarkının inmesini beklemez. Bu kaydın sözünü kimse yazmamışsa başka yorumcuların sözlerini ve YouTube'un şarkının videolarında duyduklarını dener, yalnızca ses doğrularsa sahneye çıkarır. Yanlış duyulan kelimeler insanların yazdığıyla düzeltilir. Hazır zamanlar da dinlenerek denetlenir; şarkının başka bir kesimine aitse kaydırılır.
 - **Tek dosya.** mpv, yt-dlp, Python ya da yazı tipi kurmak gerekmez. PipeWire ya da PulseAudio olan her Linux masaüstünde çalışan tek bir programdır.
 - **Hafif.** Sayfa dururken neredeyse hiç, sahne tam hareketteyken tek çekirdeğin onda biri kadar.
 
-| Ana sayfa | Liste olarak sözler |
+| Ana sayfa | Plak |
 |---|---|
-| ![Ana sayfa](resim/ana.png) | ![Söz listesi](resim/liste.png) |
+| ![Ana sayfa](resim/ana.png) | ![Kapak plak olarak](resim/plak.png) |
 
 ## Kurulum
 
     curl -fsSL https://raw.githubusercontent.com/shabyous/ezgi/main/install.sh | sh
 
-`~/.local/bin` içine tek dosya koyar, yönetici izni istemez. x86_64 ve aarch64 için `.deb`, `.rpm` ve düz arşivler [Releases](https://github.com/shabyous/ezgi/releases) sayfasında, Arch için `PKGBUILD` [`paket/`](paket/PKGBUILD) klasöründedir.
+`~/.local/bin` içine tek dosya koyar, yönetici izni istemez. İstersen [Releases](https://github.com/shabyous/ezgi/releases/latest) sayfasından dosya indir (`x86_64`, ARM için `aarch64`):
+
+| | |
+|---|---|
+| Her dağıtım, kurulumsuz | `ezgi-x86_64.AppImage`: `chmod +x` yap, aç |
+| Debian, Ubuntu, Mint, Pop!_OS | `sudo apt install ./ezgi-x86_64.deb` |
+| Fedora | `sudo dnf install --no-gpgchecks ./ezgi-x86_64.rpm` |
+| openSUSE | `sudo zypper install --allow-unsigned-rpm ./ezgi-x86_64.rpm` |
+| Arch, Omarchy, Manjaro | `sudo pacman -U ezgi-x86_64.pkg.tar.zst` |
+| Alpine | `sudo apk add --allow-untrusted ezgi-x86_64.apk` |
 
 Kaynaktan, Rust ve bir C derleyicisiyle:
 
@@ -31,7 +41,7 @@ En iyi, gerçek renk destekleyen bir terminalde görünür. foot, kitty ve Ghost
 ## Kullanım
 
     ezgi                 aç
-    ezgi giris [brave]   tarayıcındaki YouTube Music oturumunu kullan
+    ezgi giris [brave]   tarayıcındaki YouTube Music oturumunu kullan (ya da Kitaplık'ta "Bağlan")
     ezgi cikis           bağlantıyı kaldır
     ezgi dil en|tr       arayüz dilini seç
 
@@ -44,18 +54,20 @@ En iyi, gerçek renk destekleyen bir terminalde görünür. foot, kitty ve Ghost
 | `,` `.` | 10 saniye geri ya da ileri |
 | `+` `-` | ses |
 | `b` `a` | beğen, sıraya ekle |
-| `s` | söz sahnesini aç; oradayken stili değiştir: afiş, düz, liste |
+| `s` | söz sahnesini aç; oradayken afiş ile plak arasında geç |
+| `e` | şarkının havası: sesine göre, ya da senin seçtiğin sakin, akıcı, kıvrak veya sert |
 | `f` | yalnızca sözler |
 | `m` `h` | menüyü, kısayol satırını gizle ya da göster |
 | `[` `]` | sözleri 0,1 sn kaydır, şarkı için hatırlanır |
 | `g` | ince ya da büyük noktalar |
 | `q` | çık |
 
-Fare her yerde çalışır: tıkla, çalmak için çift tıkla, sıraya eklemek için sağ tıkla, çubukları sürükle, bir söz satırına tıklayıp oraya git. `~/Music` içindeki dosyalar kitaplıkta görünür.
+Fare her yerde çalışır: tıkla, çalmak için çift tıkla, sıraya eklemek için sağ tıkla, çubukları sürükle, afiş/plak şalterinin bir yanına bas. `~/Music` içindeki dosyalar kitaplıkta görünür.
 
 ## Bilmen gerekenler
 
-- **Giriş**, her açılışta bu bilgisayardaki bir tarayıcının (Firefox, Chrome, Chromium, Brave, Edge, Vivaldi, Opera) çerezlerini okur. ezgi bunları diske yazmaz ve yalnızca YouTube'a gönderir. Hesabında değiştirdiği tek şey `b` ile verdiğin ya da geri aldığın beğenidir; burada çaldıkların YouTube'un kendi geçmişinde görünmez.
+- **Giriş**, her açılışta bu bilgisayardaki bir tarayıcının (Firefox, Chrome, Chromium, Brave, Edge, Vivaldi, Opera) çerezlerini okur. ezgi bunları diske yazmaz ve yalnızca YouTube'a gönderir.
+- **Eşitleme iki yönlüdür**: açılışta, on dakikada bir ve Kitaplık'ı açınca yapılır. Bir tarafta verdiğin ya da geri aldığın beğeni diğerine de geçer; burada çaldıkların YouTube geçmişinde görünür, yani önerilerini de etkiler. Gönderilemeyen, bağlantı gelene kadar bekler. İlk seferde ezgi'deki beğenilerin hesaba eklenir. Tarayıcıdaki hesap değişirse ezgi durur ve yeniden bağlanmanı ister. Çalma listeleri gösterilir ve çalınır, düzenlenmez.
 - **Sözler** YouTube Music'ten, [LRCLIB](https://lrclib.net)'den ve YouTube'un otomatik altyazılarından gelir; altyazılar bazen bir kelimeyi yanlış duyar. Dinleyerek bulunan zamanlar iyi bir tahmindir, çoğunlukla yarım saniye içindedir.
 - ezgi Google'ın ürünü değildir ve belgelenmemiş bir arayüz kullanır; YouTube bir şeyi değiştirirse çalışmayabilir. Yaş sınırı olan şarkılar çalmaz.
 - Sakladığı her şey `~/.local/share/ezgi` içindedir.
