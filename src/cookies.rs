@@ -153,9 +153,12 @@ fn printable(v: &str) -> bool {
 
 fn firefox(db: &Path) -> Result<Vec<(String, String)>> {
     // Cookies partitioned under other sites come from embedded videos; those under YouTube itself belong to the session.
+    // Firefox keeps expired cookies in the file for a while, and YouTube leaves one of 2 KB behind for every click: together too
+    // long to send. The time is in seconds, in newer versions in milliseconds.
     let sql = "SELECT replace(replace(originAttributes, '&' || own, ''), '^' || own, '') AS container, name, value
         FROM moz_cookies, (SELECT 'partitionKey=%28https%2Cyoutube.com%29' AS own)
-        WHERE host = '.youtube.com' AND path = '/' AND container NOT LIKE '%partitionKey=%' ORDER BY container";
+        WHERE host = '.youtube.com' AND path = '/' AND container NOT LIKE '%partitionKey=%'
+            AND iif(expiry > 100000000000, expiry / 1000, expiry) > unixepoch() ORDER BY container";
     let rows: Vec<(String, String, String)> = with_copy(db, |c| c.prepare(sql)?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())?;
     // Each container is an account of its own and must not be mixed with another; the ordinary tabs ("") come first.
     let groups = rows.chunk_by(|a, b| a.0 == b.0).map(|g| g.iter().filter(|r| printable(&r.2)).map(|r| (r.1.clone(), r.2.clone())).collect::<Vec<_>>());
@@ -637,15 +640,17 @@ mod tests {
         let p = profile(&home.0, "snap/firefox/common/.mozilla/firefox/ab.default/cookies.sqlite", "PRAGMA journal_mode = WAL");
         // Still open, so the rows are only in the -wal file.
         let running = Connection::open(p.join("cookies.sqlite")).unwrap();
-        let sql = "CREATE TABLE moz_cookies (originAttributes TEXT, name TEXT, value TEXT, host TEXT, path TEXT);
-            INSERT INTO moz_cookies VALUES ('', 'PREF', 'a', '.youtube.com', '/'), ('^userContextId=2', 'SAPISID', 'b', '.youtube.com', '/'),
+        let sql = "CREATE TABLE moz_cookies (originAttributes TEXT, name TEXT, value TEXT, host TEXT, path TEXT, expiry INTEGER DEFAULT 9999999999);
+            INSERT INTO moz_cookies (originAttributes, name, value, host, path) VALUES ('', 'PREF', 'a', '.youtube.com', '/'), ('^userContextId=2', 'SAPISID', 'b', '.youtube.com', '/'),
             ('^partitionKey=%28https%2Cx.com%29', 'SAPISID', 'c', '.youtube.com', '/'), ('', 'SAPISID', 'd', '.bank.com', '/'),
-            ('^userContextId=2&partitionKey=%28https%2Cyoutube.com%29', 'YSC', 'f', '.youtube.com', '/');";
+            ('^userContextId=2&partitionKey=%28https%2Cyoutube.com%29', 'YSC', 'f', '.youtube.com', '/');
+            INSERT INTO moz_cookies VALUES ('^userContextId=2', 'ST-1', 'x', '.youtube.com', '/', 1700000000), ('^userContextId=2', 'ST-2', 'y', '.youtube.com', '/', 1700000000000),
+            ('^userContextId=2', 'new', 'g', '.youtube.com', '/', 9999999999000);";
         running.execute_batch(sql).unwrap();
         assert!(p.join("cookies.sqlite-wal").metadata().unwrap().len() > 0);
         let values = |spec| read(&home.0, spec).unwrap().into_iter().map(|c| c.1).collect::<String>();
-        assert_eq!(values("firefox"), "bf");
-        running.execute("INSERT INTO moz_cookies VALUES ('', 'SAPISID', 'e', '.youtube.com', '/')", []).unwrap();
+        assert_eq!(values("firefox"), "bfg");
+        running.execute("INSERT INTO moz_cookies (originAttributes, name, value, host, path) VALUES ('', 'SAPISID', 'e', '.youtube.com', '/')", []).unwrap();
         assert_eq!(values("firefox:ab.default"), "ae");
     }
 
