@@ -74,7 +74,7 @@ Fare her yerde çalışır: tıkla, çalmak için çift tıkla, sıraya eklemek 
 
 ## Bilmen gerekenler
 
-- **Giriş**, her açılışta bu bilgisayardaki bir tarayıcının (Firefox, Chrome, Chromium, Brave, Edge, Vivaldi, Opera) çerezlerini okur. ezgi bunları diske yazmaz ve yalnızca YouTube'a gönderir.
+- **Giriş**, her açılışta bu bilgisayardaki bir tarayıcının (Firefox, Chrome, Chromium, Helium, Brave, Edge, Vivaldi, Opera) çerezlerini okur. ezgi bunları diske yazmaz ve yalnızca YouTube'a gönderir.
 - **Eşitleme iki yönlüdür**: açılışta, on dakikada bir ve Kitaplık'ı açınca yapılır. Bir tarafta verdiğin ya da geri aldığın beğeni diğerine de geçer; burada çaldıkların YouTube geçmişinde görünür, yani önerilerini de etkiler. Gönderilemeyen, bağlantı gelene kadar bekler. İlk seferde ezgi'deki beğenilerin hesaba eklenir. Tarayıcıdaki hesap değişirse ezgi durur ve yeniden bağlanmanı ister. Çalma listeleri gösterilir ve çalınır, düzenlenmez.
 - **Sözler** YouTube Music'ten, [LRCLIB](https://lrclib.net)'den ve YouTube'un otomatik altyazılarından gelir; altyazılar bazen bir kelimeyi yanlış duyar. Dinleyerek bulunan zamanlar iyi bir tahmindir, çoğunlukla yarım saniye içindedir.
 - ezgi Google'ın ürünü değildir ve belgelenmemiş bir arayüz kullanır; YouTube bir şeyi değiştirirse çalışmayabilir. Yaş sınırı olan şarkılar çalmaz.

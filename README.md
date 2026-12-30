@@ -74,7 +74,7 @@ The mouse works everywhere: click, double click to play, right click to queue, d
 
 ## Good to know
 
-- **Signing in** reads the cookies of a browser on this computer (Firefox, Chrome, Chromium, Brave, Edge, Vivaldi, Opera) each time ezgi starts. They are not written to disk by ezgi and go only to YouTube.
+- **Signing in** reads the cookies of a browser on this computer (Firefox, Chrome, Chromium, Helium, Brave, Edge, Vivaldi, Opera) each time ezgi starts. They are not written to disk by ezgi and go only to YouTube.
 - **Sync goes both ways**, at the start, every ten minutes and when you open the library. Likes given or taken back on either side reach the other, and songs played here appear in YouTube's history, so they count for its recommendations. What cannot be sent waits until there is a connection. The first time, likes you already have in ezgi are added to the account. If the browser changes to another account, ezgi stops and asks you to connect again. Playlists are shown and played, not edited.
 - **Lyrics** come from YouTube Music, [LRCLIB](https://lrclib.net) and YouTube's automatic captions, which may mishear a word. Times worked out by listening are a good guess, usually within half a second.
 - ezgi is not made or approved by Google and uses an interface that is not documented, so it can stop working when YouTube changes something. Songs with an age limit do not play.

@@ -13,12 +13,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Where each browser keeps its profiles: in the home folder or its .config, natively or inside Flatpak and Snap.
-const FOLDERS: [(&str, &str); 21] = [
+const FOLDERS: [(&str, &str); 22] = [
     ("brave", "BraveSoftware/*"),
     ("chrome", "google-chrome"),
     ("chrome", "google-chrome-beta"),
     ("chrome", "google-chrome-unstable"),
     ("chromium", "chromium"),
+    ("helium", "net.imput.helium"),
     ("vivaldi", "vivaldi"),
     ("vivaldi", "vivaldi-snapshot"),
     ("edge", "microsoft-edge"),
@@ -49,7 +50,7 @@ pub fn read(home: &Path, spec: &str) -> Result<Vec<(String, String)>> {
     let (kind, profile) = spec.split_once(':').map_or((spec, None), |(k, p)| (k, Some(p)));
     // yt-dlp wanted to be told the keyring ("brave+gnomekeyring"), and such a setting may still be stored.
     let kind = kind.split('+').next().unwrap_or(kind).to_lowercase();
-    ensure!(FOLDERS.iter().any(|f| f.0 == kind), "'{kind}' {}", tr("desteklenmiyor; firefox, chrome, chromium, brave, vivaldi, edge, opera, librewolf, zen veya floorp yaz", "is not supported; use firefox, chrome, chromium, brave, vivaldi, edge, opera, librewolf, zen or floorp"));
+    ensure!(FOLDERS.iter().any(|f| f.0 == kind), "'{kind}' {}", tr("desteklenmiyor; firefox, chrome, chromium, helium, brave, vivaldi, edge, opera, librewolf, zen veya floorp yaz", "is not supported; use firefox, chrome, chromium, helium, brave, vivaldi, edge, opera, librewolf, zen or floorp"));
     let roots = roots(home).into_iter().filter(|r| r.0 == kind).map(|r| r.1);
     let places: Vec<PathBuf> = match profile {
         Some(p) if p.contains('/') => vec![p.into()],
@@ -622,13 +623,14 @@ mod tests {
         );
         let p = profile(&home.0, ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/Profile 1/Cookies", &sql);
         let empty = profile(&home.0, ".config/opera/Cookies", table);
+        let helium = profile(&home.0, ".config/net.imput.helium/Default/Cookies", &sql);
         let want = [("SAPISID", "bir"), ("PREF", "duz"), ("SID", "iki"), ("YSC", "uc")].map(|(n, v)| (n.to_string(), v.to_string()));
-        for spec in ["brave".to_string(), "brave:Profile 1".into(), format!("brave+gnomekeyring:{}", p.display())] {
+        for spec in ["brave".to_string(), "helium".into(), "brave:Profile 1".into(), format!("brave+gnomekeyring:{}", p.display())] {
             assert_eq!(read(&home.0, &spec).unwrap(), want);
         }
         let mut all = browsers(&home.0);
         all.sort();
-        assert_eq!(all, [format!("brave:{}", p.display()), format!("opera:{}", empty.display())]);
+        assert_eq!(all, [format!("brave:{}", p.display()), format!("helium:{}", helium.display()), format!("opera:{}", empty.display())]);
         assert!(read(&home.0, "opera").unwrap_err().to_string().contains("no YouTube session"));
         assert!(read(&home.0, "chrome").unwrap_err().to_string().contains("not found"));
         assert!(read(&home.0, "safari").unwrap_err().to_string().contains("not supported"));

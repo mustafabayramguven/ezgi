@@ -570,6 +570,12 @@ fn cover_once(url: &str, px: u32) -> Result<RgbImage> {
     Ok(img.resize_to_fill(px, px, image::imageops::FilterType::Triangle).to_rgb8())
 }
 
+/// Artist and title from a file name, without the track number of "01. Artist - Title".
+fn named(stem: &str) -> (&str, &str) {
+    let stem = stem.split_once(". ").filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map_or(stem, |(_, rest)| rest);
+    stem.split_once(" - ").unwrap_or(("", stem))
+}
+
 /// Music files under `dir`, named "Artist - Title" or taken as they are.
 pub fn local(dir: &Path, out: &mut Vec<Track>) {
     let mut items: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().collect();
@@ -584,7 +590,7 @@ pub fn local(dir: &Path, out: &mut Vec<Track>) {
         let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
         let (Some(id), Some(stem)) = (path.to_str(), path.file_stem().and_then(|s| s.to_str())) else { continue };
         if ["mp3", "flac", "m4a", "opus", "ogg", "wav"].contains(&ext.as_str()) {
-            let (artist, title) = stem.split_once(" - ").unwrap_or(("", stem));
+            let (artist, title) = named(stem);
             out.push(Track { id: id.into(), title: title.into(), artist: artist.into(), lead: artist.into(), ..Default::default() });
         }
     }
@@ -608,6 +614,14 @@ mod tests {
         let r = rows(&v);
         assert_eq!(r.len(), 1);
         assert_eq!((r[0].title.as_str(), r[0].artist.as_str(), r[0].lead.as_str(), r[0].album.as_str(), r[0].secs), ("Şarkı", "A, B", "A", "Albüm", 338));
+    }
+
+    #[test]
+    fn file_names() {
+        assert_eq!(named("01. Zakkum - Arsenik"), ("Zakkum", "Arsenik"));
+        assert_eq!(named("Zakkum - Arsenik"), ("Zakkum", "Arsenik"));
+        assert_eq!(named("07. Intro"), ("", "Intro"));
+        assert_eq!(named("Dr. Dre - 2. Kat"), ("Dr. Dre", "2. Kat"));
     }
 
     #[test]
