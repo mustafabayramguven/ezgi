@@ -79,7 +79,7 @@ jobs:
       - name: A repository for pacman
         if: matrix.arch == 'x86_64'
         run: |
-          sudo apt-get install -y pacman-package-manager
+          sudo apt-get install -y pacman-package-manager libarchive-tools
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           cd dist
           cp ezgi-x86_64.pkg.tar.zst "ezgi-$version-1-x86_64.pkg.tar.zst"
