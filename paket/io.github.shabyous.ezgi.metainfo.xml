@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- For the AppImage catalogue, which otherwise shows the help text as the screenshot. -->
+<component type="desktop-application">
+  <id>io.github.shabyous.ezgi</id>
+  <name>ezgi</name>
+  <summary>YouTube Music in the terminal, with lyrics that move</summary>
+  <summary xml:lang="tr">Terminalde YouTube Music, hareketli şarkı sözleriyle</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.shabyous">
+    <name>shabyous</name>
+  </developer>
+  <description>
+    <p>Your YouTube Music home page, mixes, playlists, likes and radio in a terminal. It works without an account too.</p>
+    <p>Lyrics fill the window like a poster and move with the song: hollow at first, filled as they are sung. If nobody has timed the lyrics of a song, ezgi listens to it and works out when each line is sung.</p>
+    <p>It is one static program and needs a terminal with true colour and PipeWire or PulseAudio.</p>
+  </description>
+  <launchable type="desktop-id">ezgi.desktop</launchable>
+  <provides>
+    <binary>ezgi</binary>
+  </provides>
+  <url type="homepage">https://github.com/shabyous/ezgi</url>
+  <url type="bugtracker">https://github.com/shabyous/ezgi/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Lyrics on the stage</caption>
+      <image>https://raw.githubusercontent.com/shabyous/ezgi/main/resim/sahne.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Home page</caption>
+      <image>https://raw.githubusercontent.com/shabyous/ezgi/main/resim/ana.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The cover as a record</caption>
+      <image>https://raw.githubusercontent.com/shabyous/ezgi/main/resim/plak.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+</component>

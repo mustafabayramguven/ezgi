@@ -32,6 +32,14 @@ Terminalde YouTube Music, hareketli şarkı sözleriyle.
 | Arch, Omarchy, Manjaro | `sudo pacman -U ezgi-x86_64.pkg.tar.zst` |
 | Alpine | `sudo apk add --allow-untrusted ezgi-x86_64.apk` |
 
+Arch, Omarchy ve Manjaro'da (`x86_64`) ezgi sistemle birlikte de güncellenebilir. `/etc/pacman.conf` dosyasının sonuna şunu ekle, sonra `sudo pacman -Syu ezgi` çalıştır:
+
+    [ezgi]
+    SigLevel = Optional
+    Server = https://github.com/shabyous/ezgi/releases/latest/download
+
+Paketler imzalı değil; pacman onları GitHub'dan aldığı listeyle karşılaştırır.
+
 Kaynaktan, Rust ve bir C derleyicisiyle:
 
     cargo install --git https://github.com/shabyous/ezgi

@@ -69,9 +69,22 @@ jobs:
           "$RUNNER_TEMP/nfpm" package -f paket/nfpm.yaml -p apk -t "dist/ezgi-${{ matrix.arch }}.apk"
           install -m755 paket/AppRun AppDir/AppRun
           cp paket/ezgi.desktop paket/ezgi.svg AppDir/
+          install -Dm644 paket/ezgi.desktop -t AppDir/usr/share/applications
+          install -Dm644 paket/io.github.shabyous.ezgi.metainfo.xml -t AppDir/usr/share/metainfo
           chmod +x "$RUNNER_TEMP/appimagetool"
           ARCH=${{ matrix.arch }} "$RUNNER_TEMP/appimagetool" --appimage-extract-and-run --no-appstream --runtime-file "$RUNNER_TEMP/runtime" AppDir "dist/ezgi-${{ matrix.arch }}.AppImage"
           "dist/ezgi-${{ matrix.arch }}.AppImage" --appimage-extract-and-run --version
+      # The files of a release are also a pacman repository. Its name has no room for the processor,
+      # so it is for x86_64 only. pacman keeps downloads by name, so that name must have the version.
+      - name: A repository for pacman
+        if: matrix.arch == 'x86_64'
+        run: |
+          sudo apt-get install -y pacman-package-manager libarchive-tools
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          cd dist
+          cp ezgi-x86_64.pkg.tar.zst "ezgi-$version-1-x86_64.pkg.tar.zst"
+          repo-add ezgi.db.tar.gz "ezgi-$version-1-x86_64.pkg.tar.zst"
+          for f in db files; do rm "ezgi.$f"; mv "ezgi.$f.tar.gz" "ezgi.$f"; done
       - name: Checksums
         run: cd dist && sha256sum * > "sha256-${{ matrix.arch }}.txt" && cat sha256-*.txt
       - uses: actions/upload-artifact@v4
@@ -92,6 +105,7 @@ jobs:
           - { image: "opensuse/tumbleweed", install: "zypper -n install --allow-unsigned-rpm /p/ezgi-x86_64.rpm" }
           - { image: "alpine:latest", install: "apk add --allow-untrusted --no-network /p/ezgi-x86_64.apk" }
           - { image: "archlinux:latest", install: "pacman -U --noconfirm /p/ezgi-x86_64.pkg.tar.zst" }
+          - { image: "archlinux:latest", install: "printf \"[ezgi]\\nSigLevel = Optional\\nServer = file:///p\\n\" >> /etc/pacman.conf && pacman -Sy --noconfirm ezgi" }
           - { image: "debian:12-slim", install: "tar xzf /p/ezgi-x86_64.tar.gz -C /tmp && cp /tmp/ezgi-x86_64/ezgi /usr/bin/" }
           - { image: "ubuntu:24.04", install: "install -m755 /p/ezgi-x86_64.AppImage /usr/bin/app && export APPIMAGE_EXTRACT_AND_RUN=1 && app --version && ln -s app /usr/bin/ezgi" }
     steps:
