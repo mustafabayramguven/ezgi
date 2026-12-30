@@ -1,6 +1,6 @@
 # Arch: makepkg -si (builds from source)
 pkgname=ezgi
-pkgver=0.3.1
+pkgver=0.3.2
 pkgrel=1
 pkgdesc="YouTube Music in the terminal, with lyrics that move"
 arch=(x86_64 aarch64)

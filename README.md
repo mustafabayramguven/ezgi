@@ -32,6 +32,14 @@ This puts one file into `~/.local/bin` and needs no root. Or take a file from [R
 | Arch, Omarchy, Manjaro | `sudo pacman -U ezgi-x86_64.pkg.tar.zst` |
 | Alpine | `sudo apk add --allow-untrusted ezgi-x86_64.apk` |
 
+On Arch, Omarchy and Manjaro (`x86_64`), ezgi can also update together with the system. Add this to the end of `/etc/pacman.conf`, then run `sudo pacman -Syu ezgi`:
+
+    [ezgi]
+    SigLevel = Optional
+    Server = https://github.com/shabyous/ezgi/releases/latest/download
+
+The packages are not signed; pacman checks them against the list it gets from GitHub.
+
 From source, with Rust and a C compiler:
 
     cargo install --git https://github.com/shabyous/ezgi

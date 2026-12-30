@@ -539,7 +539,7 @@ checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 
 [[package]]
 name = "ezgi"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ab_glyph",
  "aes",

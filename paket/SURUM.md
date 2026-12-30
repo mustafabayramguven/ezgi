@@ -1,6 +1,6 @@
 YouTube Music in the terminal, with lyrics that move. One static program: no mpv, no yt-dlp, no Python. It needs a terminal with true colour and PipeWire or PulseAudio.
 
-**New in 0.3.1:** signing in with Firefox failed for some people, because expired YouTube cookies had piled up in the browser. Fixed.
+**New in 0.3.2:** on Arch, ezgi can update together with the system: the [README](https://github.com/shabyous/ezgi#install) has the lines for `pacman.conf`. The program itself is the same as 0.3.1.
 
 **Any distribution**
 
@@ -24,4 +24,4 @@ Then run `ezgi`. It works without an account; `ezgi login` uses the YouTube Musi
 
 Terminalde YouTube Music, hareketli şarkı sözleriyle. Yukarıdaki tek satırlık komut her dağıtımda kurar; istersen dağıtımının paketini indir ya da AppImage'ı çalıştırılabilir yapıp aç. Arayüz sistem dilini izler, `ezgi dil tr` Türkçeye çevirir.
 
-**0.3.1'de yeni:** Tarayıcıda süresi dolmuş YouTube çerezleri birikince Firefox oturumuyla bağlanılamıyordu, düzeltildi.
+**0.3.2'de yeni:** Arch'ta ezgi sistemle birlikte güncellenebiliyor; `pacman.conf` satırları [README](https://github.com/shabyous/ezgi/blob/main/README.tr.md#kurulum)'de. Programın kendisi 0.3.1 ile aynı.
