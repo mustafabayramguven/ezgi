@@ -24,9 +24,9 @@ pub enum Icon {
 
 /// Word starts (or whole words, with a trailing '.') that ask for a drawing but do not move.
 pub const NAMES: [(&str, Icon); 5] = [
-    ("zaman saat. saatler saati dakika saniye time. clock hour minute tonight yarın. bugün. tiempo", Icon::Clock),
-    ("göz. gözler gözün gözüm gözleri bakış baktı bakıyor görüyor eye. eyes see. look. looking watch ojos", Icon::Eye),
-    ("mutlu gülüş gülüm gülüyor gülümse neşe happy smile smiling laugh joy feliz", Icon::Smile),
+    ("zaman saat. saatler saati dakika saniye time. clock hour minute tiempo", Icon::Clock),
+    ("göz. gözler gözün gözüm gözleri bakış eye. eyes ojos", Icon::Eye),
+    ("mutlu gülüş gülüyor gülümse gülümsü neşe happy smile smiling laugh joy feliz", Icon::Smile),
     ("evim. evde. evimiz evine yuva. home. house casa.", Icon::House),
     ("dünya world earth mundo", Icon::Globe),
 ];

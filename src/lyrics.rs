@@ -1,10 +1,11 @@
 //! Which words, and exactly when.
 //!
 //! YouTube Music's own timed lines belong to the very recording that is playing, so they are
-//! the clock. lrclib knows single words but often for another cut of the song, up to a second
-//! off; its words are lined up with YouTube's lines. What neither knows is spread by syllable.
+//! the clock. lrclib and lrc.red know single words but often for another cut of the song, up to a
+//! second off; their words are lined up with YouTube's lines. What neither knows is spread by syllable.
 use crate::ear::Ear;
 use crate::net::{self, all, call_as, clean_title};
+use crate::phrase::{PLAIN, tie};
 use crate::state::Track;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,9 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// Goes up when a new source is added: songs without words or times are then looked up once more.
+const PLACES: u8 = 1;
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Line {
@@ -36,6 +40,9 @@ pub struct Lyrics {
     /// The ear has compared written times with the sound.
     #[serde(default)]
     pub checked: bool,
+    /// The `PLACES` that were asked.
+    #[serde(default)]
+    pub places: u8,
     /// Nobody wrote the words down for this singer: those of others who sing a song of this
     /// name. To be shown only once the sound has proved them right.
     #[serde(skip)]
@@ -180,7 +187,9 @@ pub fn fetch(t: &Track, dir: &Path, mut show: impl FnMut(Lyrics)) {
     // Guesses of older versions were worse. What could not be found or timed is tried again after
     // a few days: somebody may have written it down by then.
     let fresh = || file.as_ref().and_then(|f| f.metadata().ok()?.modified().ok()?.elapsed().ok()).is_some_and(|a| a < Duration::from_secs(3 * 86400));
-    if let Some(l) = known.filter(|l| if l.lines.is_empty() || l.untimed() { fresh() } else { l.checked || !l.guess }) {
+    if let Some(mut l) = known.filter(|l| if l.lines.is_empty() || l.untimed() { fresh() && l.places == PLACES } else { l.checked || !l.guess }) {
+        // Never looked up again: the ear may have moved its times to where they belong.
+        l.lines.iter_mut().for_each(unheap); // older versions kept such
         return show(l);
     }
     let mut best = find(t, &mut show);
@@ -272,6 +281,14 @@ fn at_once<T: Send>(tracks: Vec<Track>, work: impl Fn(&Track) -> T + Sync) -> Ve
 
 /// What the sources have for exactly this recording.
 fn find(t: &Track, show: &mut impl FnMut(Lyrics)) -> Lyrics {
+    std::thread::scope(|s| {
+        let title = clean_title(&t.title);
+        let others = [s.spawn({ let title = title.clone(); move || ask(&title, &t.lead, t.secs as f64) }), s.spawn(move || red(&title, &t.lead, t.secs as f64))];
+        find_with(t, others.map(|o| move || o.join().ok()?.ok()), show)
+    })
+}
+
+fn find_with(t: &Track, [lrclib, red]: [impl FnOnce() -> Option<Vec<Value>>; 2], show: &mut impl FnMut(Lyrics)) -> Lyrics {
     let ours = if net::is_video_id(&t.id) { patient(|| youtube(&t.id)) } else { Ok(vec![]) };
     let plain = |lines: &[Line]| Lyrics { lines: lines.to_vec(), ..Default::default() };
     let timed = ours.as_ref().is_ok_and(|l| l.first().is_some_and(|l| l.at >= 0.0));
@@ -281,7 +298,9 @@ fn find(t: &Track, show: &mut impl FnMut(Lyrics)) -> Lyrics {
         // Better ones may follow in a moment; the ear waits for those.
         show(Lyrics { checked: true, ..finish(plain(lines), &[]) });
     }
-    let hits = lrclib(t).ok();
+    let (hits, more) = (lrclib(), red());
+    let all = hits.is_some() && more.is_some();
+    let hits = (hits.is_some() || more.is_some()).then(|| nearest(hits.into_iter().chain(more).flatten().collect(), t.secs as f64));
     let other = hits.as_ref().map(|h| if timed { Lyrics::default() } else { pick(h, t.secs as f64) }).unwrap_or_default();
     let mut best = match (&ours, &hits) {
         (Ok(lines), Some(hits)) if timed => fuse(lines, hits),
@@ -290,7 +309,7 @@ fn find(t: &Track, show: &mut impl FnMut(Lyrics)) -> Lyrics {
         (Ok(lines), _) if !lines.is_empty() && (other.lines.is_empty() || other.untimed()) => plain(lines),
         _ => other,
     };
-    best.done = ours.is_ok() && hits.is_some();
+    best.done = ours.is_ok() && all;
     best
 }
 
@@ -326,7 +345,7 @@ pub fn keep(t: &Track, dir: &Path, l: &Lyrics) {
     let open = l.untimed() && !l.guess || !l.loans.is_empty();
     if let Some(f) = cached(t, dir).filter(|_| l.done && !open) {
         // shortcut: never cleaned, a song takes ~10 KB; add a limit if that ever matters.
-        let _ = save(&f, l);
+        let _ = save(&f, &Lyrics { places: PLACES, ..l.clone() });
     }
 }
 
@@ -393,7 +412,8 @@ fn names(t: &Track) -> Vec<String> {
 fn loans(t: &Track) -> Result<Vec<Lyrics>> {
     let mut out: Vec<Lyrics> = vec![];
     for name in names(t).iter().take(3) {
-        let hits = ask(name, "", t.secs as f64)?;
+        let mut hits = ask(name, "", t.secs as f64)?;
+        hits.extend(red(name, "", t.secs as f64).unwrap_or_default());
         let before = out.len();
         for h in hits.iter().filter(|h| h["trackName"].as_str().is_some_and(|n| words(&clean_title(n)) == words(name))) {
             let lines = match (h["syncedLyrics"].as_str(), h["plainLyrics"].as_str()) {
@@ -573,12 +593,13 @@ fn corrected(said: net::Said, written: &[Lyrics]) -> (Lyrics, f64) {
     }
     cuts.reverse();
     // A word or two that follow at once, like a repeated "aman", belong to the line before.
+    let turkish = said.lang == "tr";
     let leave = |out: &mut Vec<Line>, loose: Vec<(f64, String)>| match out.last_mut() {
         Some(l) if !loose.is_empty() && loose.len() < 3 && loose[0].0 < l.end.unwrap_or(l.at) + 4.0 => {
             loose.iter().for_each(|w| l.text += &format!(" {}", w.1));
             l.end = loose.last().map(|w| w.0 + 1.5);
         }
-        _ => out.extend(phrases(loose)),
+        _ => out.extend(phrases(loose, turkish)),
     };
     let mut out: Vec<Line> = vec![];
     let mut loose: Vec<(f64, String)> = vec![];
@@ -600,7 +621,7 @@ fn corrected(said: net::Said, written: &[Lyrics]) -> (Lyrics, f64) {
 }
 
 /// Lines out of a stream of words: a line ends at a full stop, at a breath or when it is long.
-fn phrases(words: Vec<(f64, String)>) -> Vec<Line> {
+fn phrases(words: Vec<(f64, String)>, turkish: bool) -> Vec<Line> {
     let mut gaps: Vec<f64> = words.windows(2).map(|w| w[1].0 - w[0].0).collect();
     gaps.sort_by(f64::total_cmp);
     let pace = gaps.get(gaps.len() / 2).copied().unwrap_or(0.5);
@@ -620,13 +641,10 @@ fn phrases(words: Vec<(f64, String)>) -> Vec<Line> {
         let gap = words.get(i + 1).map_or(f64::MAX, |n| n.0 - at);
         l.end = Some(at + gap.min(breath));
         let n = l.words.len();
-        open = gap < breath && n < 7 && !(n > 1 && w.ends_with(['.', '!', '?'])) && !(n > 2 && w.ends_with(','));
+        let torn = words.get(i + 1).is_some_and(|next| tie(w, &next.1, turkish) > PLAIN);
+        open = gap < breath && (n < 7 || n < 10 && torn) && !(n > 1 && w.ends_with(['.', '!', '?'])) && !(n > 2 && w.ends_with(','));
     }
     out
-}
-
-fn lrclib(t: &Track) -> Result<Vec<Value>> {
-    ask(&clean_title(&t.title), &t.lead, t.secs as f64)
 }
 
 /// Asks again after a pause if the line broke or the server had too much to do: lrclib turns
@@ -659,13 +677,90 @@ fn ask_once(title: &str, artist: &str, secs: f64) -> Result<Vec<Value>> {
         .call()?
         .body_mut()
         .read_json()?;
+    Ok(nearest(if let Value::Array(a) = v { a } else { vec![] }, secs))
+}
+
+fn nearest(mut hits: Vec<Value>, secs: f64) -> Vec<Value> {
     let off = |r: &Value| (r["duration"].as_f64().unwrap_or(0.0) - secs).abs();
-    let mut hits = match v {
-        Value::Array(a) => a,
-        _ => vec![],
-    };
     hits.sort_by(|a, b| off(a).total_cmp(&off(b)));
-    Ok(hits)
+    hits
+}
+
+/// The same from lrc.red, which knows far more songs, in the shape of lrclib's answers.
+fn red(title: &str, artist: &str, secs: f64) -> Result<Vec<Value>> {
+    let get = |url: &str, q: &[(&str, &str)]| {
+        patient(|| Ok(net::HTTP.get(url).config().timeout_global(Some(Duration::from_secs(20))).build().query_pairs(q.iter().copied()).header("User-Agent", "ezgi").call()?.body_mut().read_to_string()?))
+    };
+    let (name, by) = (words(title), words(artist));
+    let fits = |h: &Value| {
+        let (title, artist) = (h["title"].as_str().unwrap_or(""), h["artist"].as_str().unwrap_or(""));
+        // Some singers are filed under their Japanese name: there the length has to do.
+        let foreign = !artist.chars().any(|c| c.is_ascii_alphabetic()) && (h["duration"].as_f64().unwrap_or(0.0) - secs).abs() < 2.0;
+        words(&clean_title(title)) == name && (by.is_empty() || foreign || words(artist).iter().any(|w| by.contains(w)))
+    };
+    // Asked for both at once it often finds nothing, above all in Turkish, but each alone it knows.
+    let both = format!("{title} {artist}");
+    let mut hits: Vec<Value> = vec![];
+    for q in [both.trim(), title, artist] {
+        if hits.is_empty() && !q.is_empty() {
+            let v: Value = serde_json::from_str(&get("https://lrc.red/search.json", &[("q", q)])?)?;
+            hits.extend(v["hits"].as_array().into_iter().flatten().filter(|h| fits(h)).cloned());
+        }
+    }
+    // Every song is a file of its own; the nearest three are all that could be used.
+    let hits: Vec<Value> = nearest(hits, secs).into_iter().take(3).collect();
+    let files: Vec<Result<Option<Value>>> = std::thread::scope(|s| {
+        let jobs: Vec<_> = hits.iter().map(|h| s.spawn(|| {
+            let id = h["isrc"].as_str().filter(|i| i.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or("-");
+            match get(&format!("https://lrc.red/s/{id}.lyricsfile.yaml"), &[]) {
+                Ok(f) => Ok(Some(red_song(h, &f))),
+                Err(e) if matches!(e.downcast_ref(), Some(ureq::Error::StatusCode(404))) => Ok(None),
+                Err(e) => Err(e),
+            }
+        })).collect();
+        jobs.into_iter().map(|j| j.join().unwrap_or(Ok(None))).collect()
+    });
+    Ok(files.into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten().collect())
+}
+
+/// A file of lrc.red is indented more than lrclib's, and holds the lines and the plain text too.
+fn red_song(hit: &Value, file: &str) -> Value {
+    let (mut part, mut flat, mut timed, mut plain) = ("", String::new(), String::new(), String::new());
+    let (mut text, mut from, mut end) = (String::new(), 0.0, 0.0);
+    let stamp = |ms: f64| format!("[{}:{:.3}]", (ms / 60000.0) as u32, ms % 60000.0 / 1000.0);
+    for row in file.lines() {
+        if !row.is_empty() && !row.starts_with(' ') {
+            part = row;
+        }
+        let inner = row.strip_prefix("  ").unwrap_or("");
+        if part.starts_with("plain:") {
+            if row == part {
+                continue;
+            }
+            plain += &format!("{inner}\n");
+            continue;
+        }
+        let inside = part == "lines:" && row != part;
+        flat += &format!("{}\n", if inside { inner.strip_prefix("    ").map_or(inner.into(), |w| format!("  {w}")) } else { row.to_string() });
+        if !inside {
+            continue;
+        }
+        let ms = |v: &str| v.trim().parse::<f64>().unwrap_or(0.0);
+        if let Some(t) = inner.strip_prefix("- text: ") {
+            text = serde_json::from_str(t.trim()).unwrap_or_else(|_| t.trim().into());
+        } else if let Some(v) = inner.strip_prefix("  start_ms: ") {
+            from = ms(v);
+            // An empty line where it paused.
+            if end > 0.0 && from - end > 500.0 {
+                timed += &format!("{}\n", stamp(end));
+            }
+            timed += &format!("{}{text}\n", stamp(from));
+        } else if let Some(v) = inner.strip_prefix("  end_ms: ") {
+            end = ms(v).max(from);
+        }
+    }
+    let some = |s: String| if s.trim().is_empty() { Value::Null } else { json!(s) };
+    json!({ "trackName": hit["title"], "artistName": hit["artist"], "duration": hit["duration"], "hasWordSync": flat.contains("\n  words:"), "lyricsfile": flat, "syncedLyrics": some(timed), "plainLyrics": some(plain) })
 }
 
 fn word_timed(hits: &[Value]) -> impl Iterator<Item = (&Value, Lyrics)> {
@@ -842,6 +937,26 @@ fn offset(lines: &[Line], words: &[(f64, String)]) -> Option<f64> {
     Some(close[close.len() / 2])
 }
 
+/// Nobody sings several words at once. Where a source gives them the same time only the first one's
+/// is known, and the others are spread by syllable until the next.
+fn unheap(line: &mut Line) {
+    let w = &mut line.words;
+    let mut a = 0;
+    while a < w.len() {
+        let b = (a + 1..w.len()).find(|b| w[*b].0 - w[a].0 >= 0.03).unwrap_or(w.len());
+        if b > a + 1 {
+            let (start, sum) = (w[a].0, w[a..b].iter().map(|w| weight(&w.1)).sum::<f64>());
+            let stop = w.get(b).map_or(line.end.unwrap_or(f64::MAX), |n| n.0).min(start + 0.4 * sum).max(start);
+            let mut at = start;
+            for w in &mut w[a..b] {
+                w.0 = at;
+                at += (stop - start) * weight(&w.1) / sum;
+            }
+        }
+        a = b;
+    }
+}
+
 /// Give every word of every line a time: from `heard` where it has the word, spread by
 /// syllable between those that have one.
 fn finish(mut l: Lyrics, heard: &[(f64, String)]) -> Lyrics {
@@ -880,6 +995,7 @@ fn finish(mut l: Lyrics, heard: &[(f64, String)]) -> Lyrics {
         }
         line.end = Some(if sung { end.max(times.last().copied().flatten().unwrap_or(end) + 0.3) } else { end }.min(next.max(line.at + 0.3)));
         line.words = times.into_iter().map(|t| t.unwrap_or(line.at)).zip(words).collect();
+        unheap(line);
     }
     l
 }
@@ -1012,7 +1128,7 @@ mod tests {
     #[test]
     fn heard_words_become_lines() {
         let w = [(1.0, "Zor"), (1.6, "halim,"), (2.2, "anla"), (2.8, "beni."), (3.4, "Son"), (4.0, "olacak"), (9.0, "isem")].map(|(a, w)| (a, w.to_string()));
-        let l = phrases(w.to_vec());
+        let l = phrases(w.to_vec(), true);
         assert_eq!(l.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Zor halim, anla beni.", "Son olacak", "isem"]);
         assert!(l[1].end.unwrap() < 6.0 && l[1].words[1].0 == 4.0);
     }
@@ -1150,12 +1266,40 @@ mod tests {
             for name in names(t) {
                 println!("   lrclib, anybody's {name:?}: {:?}", ask(&name, "", 0.0).map(|h| h.len()));
             }
+            println!("   lrc.red: {:?}", red(&clean_title(&t.title), &t.lead, t.secs as f64).map(|h| h.iter().map(|h| format!("{} s, words {}, lines {}", h["duration"], h["hasWordSync"], h["syncedLyrics"].is_string())).collect::<Vec<_>>()));
             println!("   lent {:?}", loans(t).map(|l| l.len()));
             let v = same_video(t).inspect_err(|e| println!("   videos: {e}")).unwrap_or_default();
             for (v, h) in at_once(std::iter::once(t.clone()).chain(v).collect(), |v| patient(|| net::captions(&v.id))) {
                 let h = h.map(|h| format!("heard {} {:?}, by hand {}, below {:?}", h.words.len(), h.lang, h.written.len(), { let b = below(&h.about); (b.0.len(), b.1) }));
                 println!("   {} {:?} {} s, by the singer {}: {h:?}", v.id, v.title, v.secs, sung_by(&v, t));
             }
+        }
+    }
+
+    /// What lrc.red changes about the times of songs that are known:
+    /// KEEP=folder TRACKS=tracks.json cargo test agree -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn agree() {
+        let var = |n: &str| std::env::var(n).unwrap();
+        let tracks: Vec<Track> = serde_json::from_slice(&std::fs::read(var("TRACKS")).unwrap()).unwrap();
+        for t in &tracks {
+            let title = clean_title(&t.title);
+            let (lrclib, red) = (ask(&title, &t.lead, t.secs as f64), red(&title, &t.lead, t.secs as f64));
+            let (Ok(a), Ok(b)) = (lrclib, red) else { println!("{}: no answer", t.title); continue };
+            let kept: Lyrics = serde_json::from_slice(&std::fs::read(format!("{}/{}.json", var("KEEP"), t.id)).unwrap()).unwrap();
+            let hits = |v: Vec<Value>| move || Some(v);
+            let without = find_with(t, [hits(a.clone()), hits(vec![])], &mut |_| ());
+            let with = find_with(t, [hits(a.clone()), hits(b.clone())], &mut |_| ());
+            let flat = |l: &Lyrics| l.lines.iter().flat_map(|l| l.words.iter().map(|w| (w.0, key(&w.1)))).collect::<Vec<_>>();
+            let heaped = |l: &Lyrics| l.lines.iter().flat_map(|l| l.words.windows(2)).filter(|w| w[1].0 - w[0].0 < 0.03).count();
+            let off = |l: &Lyrics| {
+                let (k, l) = (flat(&kept), flat(l));
+                let mut d: Vec<f64> = l.iter().filter_map(|w| k.iter().filter(|k| k.1 == w.1).map(|k| (k.0 - w.0).abs()).min_by(f64::total_cmp)).collect();
+                d.sort_by(f64::total_cmp);
+                if d.is_empty() { "-".into() } else { format!("{:.2}/{:.2}", d[d.len() / 2], d[d.len() * 9 / 10]) }
+            };
+            println!("{:26.26} kept: guess {} checked {} heaped {} | without: {} words {} off {} heaped {} | with: {} words {} off {} heaped {} | red {}", t.title, kept.guess, kept.checked, heaped(&kept), if without.untimed() { "untimed" } else { "timed" }, flat(&without).len(), off(&without), heaped(&without), if with.untimed() { "untimed" } else { "timed" }, flat(&with).len(), off(&with), heaped(&with), b.iter().map(|h| format!("{:+.1}{}", h["duration"].as_f64().unwrap_or(0.0) - t.secs as f64, if h["hasWordSync"] == true { "w" } else if h["syncedLyrics"].is_string() { "l" } else { "-" })).collect::<Vec<_>>().join(" "));
         }
     }
 
@@ -1207,6 +1351,27 @@ mod tests {
     }
 
     #[test]
+    fn words_heaped_on_one_moment_are_spread() {
+        let l = finish(Lyrics { lines: vec![line(5.0, 9.0, "sen benim her şeyim oldun")], ..Default::default() }, &heard(&[(5.0, "sen"), (5.0, "benim"), (5.0, "her"), (7.0, "şeyim"), (7.0, "oldun")]));
+        let t: Vec<f64> = l.lines[0].words.iter().map(|w| w.0).collect();
+        assert!(t.windows(2).all(|w| w[1] - w[0] > 0.2) && t[0] == 5.0 && t[3] == 7.0 && t[4] < 9.0, "{t:?}");
+    }
+
+    #[test]
+    fn what_the_ear_moved_is_kept() {
+        let dir = std::env::temp_dir().join(format!("ezgi-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = Track { id: "abcdefghijk".into(), title: "x".into(), secs: 200, ..Default::default() };
+        // As an older version wrote it, before lrc.red was asked.
+        let l = Lyrics { lines: vec![Line { at: 50.0, end: Some(52.0), text: "bir iki".into(), words: vec![(50.0, "bir".into()), (51.0, "iki".into())] }], done: true, checked: true, ..Default::default() };
+        save(&dir.join("abcdefghijk.json"), &l).unwrap();
+        let mut shown = vec![];
+        fetch(&t, &dir, |l| shown.push(l));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(shown.len() == 1 && shown[0].lines == l.lines);
+    }
+
+    #[test]
     fn untimed_words_get_the_times_that_were_found() {
         let l = Lyrics { lines: untimed("\n[Nakarat]\nbir iki\n\n\nüç\r\n"), ..Default::default() };
         assert!(l.untimed());
@@ -1228,6 +1393,23 @@ mod tests {
         let l = parse_words(y);
         assert_eq!((l.lang.as_str(), l.lines.len(), l.lines[0].end), ("en", 2, Some(28.198)));
         assert_eq!(l.lines[0].words, [(27.139, "I've".to_string()), (27.528, "been".to_string())]);
+    }
+
+    #[test]
+    fn a_file_of_lrc_red_reads_like_one_of_lrclib() {
+        let hit = json!({ "title": "x", "artist": "y", "duration": 200.5 });
+        let head = "version: '1.0'\n\nmetadata:\n  title: \"x\"\n  language: \"tr\"\n\nlines:\n";
+        let h = red_song(&hit, &format!("{head}  - text: \"Gönül \\\"dağı\\\"\"\n    start_ms: 45208\n    end_ms: 47000\n    words:\n      - text: \"Gö\"\n        start_ms: 45208\n        end_ms: 45300\n      - text: \"nül \"\n        start_ms: 45300\n      - text: \"dağı\"\n        start_ms: 46000\nplain: |\n  Gönül dağı\n"));
+        let (_, l) = word_timed(std::slice::from_ref(&h)).next().unwrap();
+        assert_eq!((l.lang.as_str(), &l.lines[0].words[..]), ("tr", &[(45.208, "Gönül".to_string()), (46.0, "dağı".to_string())][..]));
+        // Only lines are timed.
+        let h = red_song(&hit, &format!("{head}  - text: \"bir\"\n    start_ms: 61500\n    end_ms: 63000\n  - text: \"iki\"\n    start_ms: 70000\n    end_ms: 71000\n"));
+        assert!(word_timed(std::slice::from_ref(&h)).next().is_none());
+        let l = parse_lrc(h["syncedLyrics"].as_str().unwrap());
+        assert_eq!(l.iter().map(|l| (l.at, l.end, l.text.as_str())).collect::<Vec<_>>(), [(61.5, Some(63.0), "bir"), (70.0, None, "iki")]);
+        // Not timed at all.
+        let h = red_song(&hit, "version: '1.0'\n\nplain: |\n  bir\n\n  iki\n");
+        assert!(h["syncedLyrics"].is_null() && h["hasWordSync"] == false && h["plainLyrics"] == "bir\n\niki\n");
     }
 
     #[test]

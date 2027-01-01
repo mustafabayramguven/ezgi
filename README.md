@@ -7,7 +7,8 @@ YouTube Music in the terminal, with lyrics that move.
 ![Lyrics on the stage](resim/sahne.gif)
 
 - **Your YouTube Music.** The home page is your own: listen again, quick picks, mixes, playlists, albums, artists, likes and radio. It works without an account too.
-- **Lyrics as the main thing.** Words fill the window like a poster: hollow at first, filled as they are sung, on strips that follow the voice or on a page that turns one colour of the cover. What they mean shows: fire burns, snow falls, and a heart, a moon or a paper plane is drawn beside them in two colours. While nobody sings, the cover spins as a record inside the sound.
+- **Lyrics as the main thing.** Words fill the window like a poster: hollow at first, filled as they are sung, on strips that follow the voice or on a page that turns one colour of the cover. What they mean shows: fire burns, snow falls, and a heart, a moon or a paper plane is drawn beside them in two colours. Lines are parted where a thought ends, not in the middle of a phrase. While nobody sings, the cover spins as a record inside the sound, and behind it goes on what the song is about: rain, embers, hearts, the sea.
+- **38 ways to come and go.** Pages burn, rain down, are typed, decrypted, etched by a laser, sucked into a black hole or put together by a swarm: every effect of [tarang](https://github.com/vyrx-dev/tarang), written anew for big letters. Most wait for the words that call for them; apart from those a song keeps to the one or two that suit its sound.
 - **Moves like the song.** ezgi hears the tempo and the character of a song. In a calm one the pages melt into each other, in a lively one they swing with the bass, in a hard one they slam.
 - **Every song.** If nobody has timed the lyrics of a song, ezgi listens to it and works out when each line is sung. This starts while the song is still arriving. If nobody wrote the words down for this recording, it tries those of other singers and the ones YouTube heard in videos of the song, and puts them on the stage only if the sound agrees. Misheard words are corrected with what people wrote. Published times are checked by ear too: if they belong to another cut of the song, they are moved.
 - **One file.** No mpv, no yt-dlp, no Python, no fonts to install. It is one static program for any Linux desktop with PipeWire or PulseAudio.
@@ -76,13 +77,14 @@ The mouse works everywhere: click, double click to play, right click to queue, d
 
 - **Signing in** reads the cookies of a browser on this computer (Firefox, Chrome, Chromium, Helium, Brave, Edge, Vivaldi, Opera) each time ezgi starts. They are not written to disk by ezgi and go only to YouTube.
 - **Sync goes both ways**, at the start, every ten minutes and when you open the library. Likes given or taken back on either side reach the other, and songs played here appear in YouTube's history, so they count for its recommendations. What cannot be sent waits until there is a connection. The first time, likes you already have in ezgi are added to the account. If the browser changes to another account, ezgi stops and asks you to connect again. Playlists are shown and played, not edited.
-- **Lyrics** come from YouTube Music, [LRCLIB](https://lrclib.net) and YouTube's automatic captions, which may mishear a word. Times worked out by listening are a good guess, usually within half a second.
+- **Lyrics** come from YouTube Music, [LRCLIB](https://lrclib.net), [lrc.red](https://lrc.red) and YouTube's automatic captions, which may mishear a word. Times worked out by listening are a good guess, usually within half a second.
 - ezgi is not made or approved by Google and uses an interface that is not documented, so it can stop working when YouTube changes something. Songs with an age limit do not play.
 - Everything it keeps is in `~/.local/share/ezgi`.
 
 ## Build and test
 
     cargo test
-    cargo test pictures -- --ignored    # draws every effect into target/pictures
+    cargo test pictures -- --ignored    # draws every page into target/pictures
+    cargo test effects -- --ignored     # and every effect
 
-MIT licence. The typeface is Anton (SIL Open Font License, `font/OFL.txt`).
+MIT licence. The page effects follow [tarang](https://github.com/vyrx-dev/tarang) (MIT) and [TerminalTextEffects](https://github.com/ChrisBuilds/terminaltexteffects), which inspired it; no code was taken over. The typeface is Anton (SIL Open Font License, `font/OFL.txt`).

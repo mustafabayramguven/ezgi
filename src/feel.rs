@@ -24,6 +24,7 @@ pub struct Feel {
 /// How things move on the stage.
 #[derive(Clone, Copy, Debug)]
 pub struct Motion {
+    pub kind: Kind,
     /// Speed of everything that never stops: clouds, rain, the record.
     pub pace: f32,
     /// How often a heart beats in a second.
@@ -58,7 +59,7 @@ impl Feel {
         while beat > 2.2 {
             beat /= 2.0;
         }
-        let flow = Motion { pace: q, beat, come: 0.24 / q as f64, leave: 0.18, grain: false, swing: false, slam: false, land: 0.09, lean: 1.0, rip: 0.13 };
+        let flow = Motion { kind: self.kind, pace: q, beat, come: 0.24 / q as f64, leave: 0.18, grain: false, swing: false, slam: false, land: 0.09, lean: 1.0, rip: 0.13 };
         match self.kind {
             Kind::Calm => Motion { pace: 0.55 * q, come: 0.6, leave: 0.5, grain: true, land: 0.0, lean: 0.4, rip: 0.05, ..flow },
             Kind::Flow => flow,

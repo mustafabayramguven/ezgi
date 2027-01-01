@@ -508,6 +508,10 @@ pub fn stream(id: &str) -> Result<(Vec<(f64, String)>, f64)> {
             return parts(&String::from_utf8(bytes(url)?)?).context(tr("ses akışı boş", "the audio stream is empty"));
         }
         why = v["playabilityStatus"]["reason"].as_str().unwrap_or(tr("YouTube bu şarkıyı vermedi", "YouTube refused this song")).into();
+        // Servers and VPNs are taken for robots, whoever sits behind them: signing in does not help.
+        if v["playabilityStatus"]["status"] == "LOGIN_REQUIRED" && why.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w == "bot") {
+            why = tr("YouTube bu bağlantıyı bot sanıyor; VPN açıksa YouTube'u onun dışında bırak", "YouTube takes this connection for a bot; if a VPN is on, leave YouTube out of it").into();
+        }
         // A new visitor often gets what a worn-out one is refused.
         VISITOR.lock().unwrap().clear();
     }

@@ -6,9 +6,10 @@
 //! It has to cost next to nothing: only cells something was drawn on are worked out, the
 //! background moves in slow steps, and the page says itself when it will look different next.
 use crate::ear::BANDS;
-use crate::feel::Motion;
+use crate::feel::{Kind, Motion};
 use crate::icons::{Icon, NAMES};
 use crate::lyrics::{Lyrics, no_spaces};
+use crate::phrase::{PLAIN, TORN, tie};
 use ab_glyph::{Font, FontArc, FontRef, FontVec, PxScale, ScaleFont, VariableFont, point};
 use image::RgbImage;
 use ratatui::buffer::{Buffer, Cell};
@@ -19,6 +20,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+
+mod fx;
+use fx::Fx;
 
 pub type Rgb = [f32; 3];
 /// Height of a capital letter in the stored letter pictures.
@@ -34,8 +38,9 @@ const SPACE: f32 = 0.24;
 const RARE: f64 = 10.0;
 /// The same when a line is sung again at once and wants to be louder.
 const AGAIN: f64 = 5.0;
-/// A page has room for this many letters.
+/// A page has room for this many letters, and for a few more if only that keeps a phrase whole.
 const FULL: usize = 26;
+const CRAMMED: usize = 33;
 /// A pause this long brings the record back.
 const PAUSE: f64 = 3.0;
 const WHITE: Rgb = [255.0; 3];
@@ -48,6 +53,8 @@ const SHADE: (f32, f32) = (0.055, 0.075);
 /// Letters smaller than this (in dots) have no room for an outline.
 const HOLLOW: f32 = 20.0;
 
+/// Signs that letters pass through: two for bits, the others for secrets.
+static SIGNS: LazyLock<Vec<(Letter, f32)>> = LazyLock::new(|| "01#%&$?*+<>/X8".chars().map(|c| Letter::new(c, &POSTER)).collect());
 static POSTER: LazyLock<FontArc> = LazyLock::new(|| FontArc::new(FontRef::try_from_slice(include_bytes!("../font/Anton-Regular.ttf")).expect("bundled font")));
 
 fn ease(p: f32) -> f32 {
@@ -257,24 +264,34 @@ enum Mood {
     Embers,
     Rays,
     Sea,
+    Storm,
+    Party,
+    Grid,
+    Code,
+    Hole,
 }
 
 /// Word starts (or whole words, with a trailing '.') and what they bring.
-const HINTS: [(&str, Act, Option<Mood>); 14] = [
+const HINTS: [(&str, Act, Option<Mood>); 19] = [
+    ("uzay galaksi evren boşluk space. universe galaxy void. gravity", Act::Plain, Some(Mood::Hole)),
+    ("robot bilgisayar internet dijital computer digital matrix", Act::Plain, Some(Mood::Code)),
+    ("neon disko disco dancefloor", Act::Dance, Some(Mood::Grid)),
     ("aşk aşığ sev. sevd sevg seviy severi sevi. kalb kalp yürek yüreğ gönlü gönlü gönül sarıl öp. öpüc öptü love heart kiss amor corazón", Act::Beat, Some(Mood::Hearts)),
     ("ateş alev yandı yanıyor yanar yansın yangın yak. yaktı yakıyor yakar cehennem küller fire burn flame hell. hot. ashes fuego", Act::Burn, Some(Mood::Embers)),
     ("kar. karlar karlı buz. buzl üşü soğuk kış. kışın dondu donuyor snow ice. cold freez frozen winter", Act::Freeze, Some(Mood::Snow)),
     ("yağmur ağla ağlı gözyaş damla ıslan rain tear. tears cry. crying cried weep lágrimas lluvia", Act::Wave, Some(Mood::Rain)),
     ("deniz dalga okyanus nehir ırmak boğul sea. ocean river wave drown swim sail water su. sular", Act::Wave, Some(Mood::Sea)),
     ("gece mehtap karanlı yıldız rüya uyku uyu. uyur night moon dark. darkness midnight star. stars starlight dream sleep noche luna", Act::Shine, Some(Mood::Stars)),
-    ("güneş ışık ışığ ışıl parla parlı parıl aydınl altın sun. sunshine sunlight light. lights shine shining bright diamond gold golden sol.", Act::Shine, Some(Mood::Rays)),
+    ("güneş ışık ışığ ışıl parla parlı parıl aydınl altın. altınlar sun. sunshine sunlight light. lights shine shining bright diamond gold golden", Act::Shine, Some(Mood::Rays)),
     ("düştü düşer düşüyor düşerim yıkıl yıktı çöktü uçurum dibe fall. falls falling fell. drop drown", Act::Fall, None),
-    ("uçuyor uçar uçup uçmak uçtu uçsun uçur kanat kuş. kuşlar yüksel gökyüz bulut fly. flying wings high. higher sky. skies rise. rising heaven", Act::Rise, Some(Mood::Stars)),
+    ("uçuyor uçar uçup uçmak uçtu uçsun uçur kanat kuş. kuşlar yüksel gökyüz bulut fly. flying wings sky. skies rise. rising heaven", Act::Rise, Some(Mood::Stars)),
     ("kır. kırıl kırdı kırık kırg paramparça parçala parçam bölün break broke shatter crack pieces apart torn", Act::Break, None),
-    ("titre kork deprem delir deli. çıldır shake shaking fear scared afraid trembl crazy insane", Act::Shake, None),
-    ("gitti gider gidiyor gittin gidersen kaybol kayıp unut silin bitti sessiz elveda veda. yok. yalnız gone. leave leaving lost goodbye forget fade disappear silence alone", Act::Vanish, None),
-    ("dans oyna döndü dönüyor müzik şarkı eğlen dance dancing music sing. singing song party groove", Act::Dance, None),
-    ("koş. koştu koşu kaçtı kaçar kaçıyor kaçma hızl run. running fast. faster chase race", Act::Rush, None),
+    ("titre kork deprem delir çıldır shake shaking fear scared afraid trembl crazy insane", Act::Shake, None),
+    ("gitti gider gidiyor gittin gidersen kaybol kayıp unut silin bitti elveda veda. gone. leave leaving lost goodbye forget fade disappear", Act::Vanish, None),
+    ("fırtına şimşek yıldırım kasırga storm thunder lightning hurricane tormenta", Act::Shake, Some(Mood::Storm)),
+    ("parti. partide kutla şenlik festival party partying celebrat firework fiesta", Act::Dance, Some(Mood::Party)),
+    ("dans oyna müzik şarkı eğlen dance dancing music sing. singing song groove", Act::Dance, None),
+    ("koş. koştu koşu. koşuyo koşar kaçtı kaçar kaçıyor kaçma hızl run. running fast. faster chase race", Act::Rush, None),
 ];
 const BIG: &str = "büyü dünya koca. kocaman sonsuz bağır haykır çığlık herkes big. huge world forever everything infinite scream shout loud";
 
@@ -285,6 +302,30 @@ const SMALL: &str = "it's. that's. there. here. this. they. them. your. with. fr
 fn starts(word: &str, with: &str) -> bool {
     let w: String = word.to_lowercase().chars().map(|c| if c == '’' { '\'' } else { c }).filter(|c| c.is_alphabetic() || *c == '\'').collect();
     with.split(' ').any(|h| h.strip_suffix('.').map_or_else(|| w.starts_with(h), |whole| w == whole))
+}
+
+/// Turkish verbs among the hints, and what makes them say the opposite.
+const VERBS: &str = "ağla unut kork yıkıl düş uç koş kaç kırıl kır oyna üşü sil titre gül sarıl yan yak sev öp bit don yüksel parla ıslan uyu dağıl değiş";
+
+/// "Unutma" forgets nothing and "don't cry" is no rain: is this word taken back by itself or by
+/// those around it?
+fn denied(words: &[(f64, String)], i: usize) -> bool {
+    let w = words[i].1.to_lowercase();
+    let w = w.trim_matches(|c: char| !c.is_alphabetic());
+    // Voice and ability may stand between the verb and its "not": unut-ul-ma, unut-a-ma.
+    let off = |s: &str, all: &str| all.split(' ').find_map(|e| s.strip_prefix(e).map(String::from)).unwrap_or(s.into());
+    let not = |rest: &str| {
+        let rest = off(rest, "tur tür tır tir dur dür dır dir ul ül ıl il un ün ın in t");
+        [rest.clone(), off(&rest, "ya ye a e")].iter().any(|r| {
+            ["ma", "me", "mam", "mem"].contains(&r.as_str()) || "maz mez mad med mas mes may mey mıy miy muy müy mamış memiş mamak memek".split(' ').any(|n| r.starts_with(n))
+        })
+    };
+    let before = |n: usize, all: &str| words[i.saturating_sub(n)..i].iter().any(|w| starts(&w.1, all));
+    VERBS.split(' ').any(|v| w.strip_prefix(v).is_some_and(not))
+        || words.get(i + 1).is_some_and(|n| starts(&n.1, "değil"))
+        || before(2, "don't. dont. never. not. can't. cannot. won't. ain't. isn't. without. no.")
+        // "O zaman", "her zaman": not about time.
+        || w == "zaman" && before(1, "o. ne. her. hiçbir. bazı. çoğu.")
 }
 
 fn meaning(word: &str) -> (Act, Option<Mood>) {
@@ -300,12 +341,12 @@ fn drawing(word: &str) -> Option<Icon> {
         (Act::Freeze, _) => Icon::Flake,
         (Act::Wave, Some(Mood::Sea)) => Icon::Waves,
         (Act::Wave, _) => Icon::Drop,
-        (Act::Shine, Some(Mood::Rays)) => Icon::Sun,
-        (Act::Shine, _) => Icon::Moon,
-        (Act::Rise, _) => Icon::Plane,
+        (Act::Shine, Some(Mood::Rays)) if starts(word, "güneş ışı aydınl sun light") => Icon::Sun,
+        (Act::Shine, Some(Mood::Stars)) => Icon::Moon,
+        (Act::Rise, _) if starts(word, "uç kanat fly wings") => Icon::Plane,
         (Act::Break, _) => Icon::Broken,
-        (Act::Dance, _) => Icon::Note,
-        (Act::Shake, _) => Icon::Bolt,
+        (Act::Dance, None) => Icon::Note,
+        (Act::Shake, Some(Mood::Storm)) => Icon::Bolt,
         _ => return NAMES.iter().find(|n| starts(word, n.0)).map(|n| n.1),
     })
 }
@@ -321,6 +362,8 @@ struct Word {
     letters: Vec<(Arc<Letter>, f32)>,
     wide: f32,
     act: Act,
+    /// What it costs to part it from the next word.
+    tie: f64,
     /// How much it deserves to be the biggest word of a page; 0 is not at all.
     loud: usize,
 }
@@ -336,6 +379,13 @@ pub struct Cue {
     style: Style,
     set: Set,
     enter: Enter,
+    /// Which effect of its kind of song it comes with, or the one its meaning asks for.
+    pick: usize,
+    meant: Option<Fx>,
+    /// It leaves with an effect too.
+    plays: bool,
+    /// What it leaves with then, if not with what it came with.
+    away: Option<Fx>,
     /// The next page takes this one away; it does not leave by itself.
     joined: bool,
     /// How far the page leans, as a share of its height from one side to the other.
@@ -367,6 +417,8 @@ enum Enter {
     Up,
     /// A page of one colour comes or goes behind a slanted cut.
     Cut,
+    /// With one of the effects in `fx`.
+    Play,
 }
 
 /// A row: its words, how tall they are, and where it starts.
@@ -392,6 +444,8 @@ pub fn upper(s: &str, turkish: bool) -> String {
 /// Slow enough (fonts are looked up and drawn) to be called off the main thread.
 pub fn cues(l: &Lyrics) -> Vec<Cue> {
     let turkish = l.lang == "tr" || (l.lang.is_empty() && l.lines.iter().any(|l| l.text.contains(['ğ', 'ı', 'ş', 'İ', 'Ğ', 'Ş'])));
+    // Every song keeps to a few effects of its own.
+    let song = l.lines.iter().take(4).flat_map(|l| l.text.bytes()).fold(7, |s, b| noise(s, b as u32)) as usize % fx::PAIRS;
     let mut out: Vec<Cue> = vec![];
     for line in l.lines.iter().filter(|l| l.at >= 0.0) {
         let long = |w: &str| {
@@ -407,22 +461,25 @@ pub fn cues(l: &Lyrics) -> Vec<Cue> {
             })
             .collect();
         let mut open = 0;
-        let inside: Vec<bool> = line.words.iter().map(|(_, w)| {
+        let ties: Vec<f64> = line.words.iter().enumerate().map(|(i, (_, w))| {
             open += w.matches('(').count() as i32 - w.matches(')').count() as i32;
-            open > 0
+            let next = line.words.get(i + 1).map_or(PLAIN, |n| tie(w, &n.1, turkish));
+            if open > 0 { next + TORN } else { next }
         }).collect();
-        for page in pages(&line.words.iter().zip(&ends).map(|((at, w), end)| (*at, *end, long(w))).collect::<Vec<_>>(), &inside) {
-            let mut cue = Cue { from: line.words[page.start].0, end: ends[page.end - 1] + 1.0, words: vec![], mood: None, icon: None, style: Style::Open, set: Set::Block, enter: Enter::Torn, joined: false, lean: 0.0, seed: 0 };
+        for page in pages(&line.words.iter().zip(&ends).map(|((at, w), end)| (*at, *end, long(w))).collect::<Vec<_>>(), &ties) {
+            let mut cue = Cue { from: line.words[page.start].0, end: ends[page.end - 1] + 1.0, words: vec![], mood: None, icon: None, style: Style::Open, set: Set::Block, enter: Enter::Torn, pick: 0, meant: None, away: None, plays: false, joined: false, lean: 0.0, seed: 0 };
             for i in page {
                 let (at, w) = &line.words[i];
                 let text = upper(w, turkish);
-                let (act, mood) = meaning(w);
+                let denied = denied(&line.words, i);
+                let (act, mood) = if denied { (Act::Plain, None) } else { meaning(w) };
                 cue.mood = cue.mood.or(mood);
-                cue.icon = cue.icon.or_else(|| drawing(w));
+                cue.icon = cue.icon.or_else(|| drawing(w).filter(|_| !denied));
+                cue.meant = cue.meant.or_else(|| Fx::said(w).filter(|_| !denied));
                 cue.seed = text.bytes().fold(cue.seed, |s, b| noise(s, b as u32));
                 let letters = w.chars().filter(|c| c.is_alphabetic()).count();
                 let loud = if act != Act::Plain { 100 + letters } else if letters < 4 || starts(w, SMALL) { 0 } else { letters };
-                cue.words.push(Word { at: *at, end: ends[i], text, letters: vec![], wide: 0.0, act, loud });
+                cue.words.push(Word { at: *at, end: ends[i], text, letters: vec![], wide: 0.0, act, tie: ties[i], loud });
             }
             out.push(cue);
         }
@@ -483,38 +540,54 @@ pub fn cues(l: &Lyrics) -> Vec<Cue> {
             // A word that is held grows.
             c.words.iter_mut().filter(|w| w.act == Act::Plain && w.end - w.at > 1.3).for_each(|w| w.act = Act::Grow);
         }
+        c.pick = song * 2 + usize::from(chance(c.seed, 10) < 0.3);
+        c.meant = c.meant.or(Fx::meant(c.mood, c.words.iter().map(|w| w.act)));
+        // Without a meaning only a page that has the time for it comes with an effect, as a whole.
+        let plays = c.style != Style::Flood && (c.meant.is_some() || c.words[0].at - c.from > 0.4);
+        c.away = Some(Fx::Smoke).filter(|_| c.words.iter().any(|w| w.act == Act::Vanish)).or(c.meant);
+        c.plays = c.style != Style::Flood && (plays || c.away.is_some());
+        if plays {
+            c.enter = Enter::Play;
+        }
         if let Some(l) = last.filter(|l| l.end >= c.from) {
             c.enter = if c.style == Style::Flood || l.style == Style::Flood {
                 Enter::Cut
+            } else if plays {
+                Enter::Play
             } else {
                 [Enter::Left, Enter::Up, Enter::Torn][(chance(c.seed, 8) * 3.0) as usize % 3]
             };
-            l.joined = c.enter != Enter::Torn;
+            l.joined = !matches!(c.enter, Enter::Torn | Enter::Play);
         }
     }
     dress(&mut out);
     out
 }
 
-/// Share the words of a line, (start, end, (length, without spaces)), among as few pages as
-/// needed, all about equally full, and no word left alone if that can be helped. `inside`: a
-/// bracket is still open after that word, a bad place to part them.
-fn pages(words: &[(f64, f64, (usize, bool))], inside: &[bool]) -> Vec<std::ops::Range<usize>> {
+/// Share the words of a line, (start, end, (length, without spaces)), among few pages, about
+/// equally full, parted where the line itself has a joint: `ties` says what it costs to part a
+/// word from the next one. No word is left alone if that can be helped.
+fn pages(words: &[(f64, f64, (usize, bool))], ties: &[f64]) -> Vec<std::ops::Range<usize>> {
+    // Seconds per letter until the next word: where the voice waits, a thought is over.
+    let waits: Vec<f64> = words.windows(2).map(|w| (w[1].0 - w[0].0) / (w[0].2.0 + 2) as f64).collect();
+    let usual = waits.iter().sum::<f64>() / waits.len().max(1) as f64;
     let mut best: Vec<(f64, usize)> = vec![(0.0, 0)];
     for to in 1..=words.len() {
         let mut here = (f64::MAX, to - 1);
         let mut used = 0;
+        let joint = if to < words.len() { ties.get(to - 1).unwrap_or(&PLAIN) - 1.2 * (waits[to - 1] / usual.max(1e-6) - 1.5).clamp(0.0, 1.0) } else { 0.0 };
         for from in (0..to).rev() {
             used += words[from].2.0 + usize::from(from + 1 < to);
-            let many = to - from > if words[from..to].iter().any(|w| w.2.1) { 8 } else { 5 };
+            let count = to - from;
+            let many = count > if words[from..to].iter().any(|w| w.2.1) { 8 } else { 6 };
             // A breath between words is a good place to change the picture.
             let breath = from + 1 < to && words[from + 1].0 - words[from].1 > 1.2;
-            if from + 1 < to && (used > FULL || many || breath) {
+            if from + 1 < to && (used > CRAMMED || many || breath) {
                 break;
             }
             let empty = 1.0 - used.min(FULL) as f64 / FULL as f64;
-            let torn = to < words.len() && inside.get(to - 1) == Some(&true);
-            let cost = best[from].0 + 10.0 + empty * empty + if to - from == 1 { 0.3 } else { 0.0 } + if torn { 15.0 } else { 0.0 };
+            let short = words[to - 1].1 - words[from].0 < 0.7; // gone before it is read
+            let cost = best[from].0 + 10.0 + empty * empty + if used > FULL { 13.0 + 0.2 * (used - FULL) as f64 } else { 0.0 } + if count > 1 { 0.0 } else if used < 5 { 4.0 } else { 0.3 } + if short { 2.0 } else { 0.0 } + if count == 6 { 2.0 } else { 0.0 } + joint;
             if cost < here.0 {
                 here = (cost, from);
             }
@@ -574,6 +647,18 @@ pub fn at(cues: &[Cue], t: f64) -> Option<&Cue> {
     cues[..cues.partition_point(|c| c.from <= t)].last().filter(|c| t < c.end)
 }
 
+/// What the song comes back to again and again, if anything.
+fn about(cues: &[Cue]) -> Option<Mood> {
+    let mut count: Vec<(Mood, usize)> = vec![];
+    for m in cues.iter().filter_map(|c| c.mood) {
+        match count.iter_mut().find(|c| c.0 == m) {
+            Some(c) => c.1 += 1,
+            None => count.push((m, 1)),
+        }
+    }
+    count.into_iter().max_by_key(|c| c.1).filter(|c| c.1 >= 3 && c.1 * 12 >= cues.len()).map(|c| c.0)
+}
+
 /// How much the record is on show (0 to 1) and, if words are coming, in how many seconds.
 pub fn rest(cues: &[Cue], t: f64) -> (f32, Option<f64>) {
     let i = cues.partition_point(|c| c.from <= t);
@@ -599,7 +684,7 @@ impl Cue {
 
     /// Is anything on the page moving at this second?
     fn busy(&self, t: f64, m: &Motion) -> bool {
-        self.mood.is_some() || t < self.from + m.come + if self.icon.is_some() { 0.8 } else if self.style == Style::Flood { 0.3 } else { 0.1 } || t > self.end - self.leave(m) - 0.05 || self.words.iter().any(|w| t > w.at - 0.05 && t < w.end + if w.act == Act::Plain { 0.5 } else { 2.0 })
+        self.mood.is_some() || self.enter == Enter::Play && t < self.from + fx::LONG + 0.05 || t < self.from + m.come + if self.icon.is_some() { 0.8 } else if self.style == Style::Flood { 0.3 } else { 0.1 } || t > self.end - self.leave(m) - 0.05 || self.words.iter().any(|w| t > w.at - 0.05 && t < w.end + if w.act == Act::Plain { 0.5 } else { 2.0 })
     }
 
     /// The rows of the page, broken where the letters come out biggest in this window.
@@ -610,8 +695,10 @@ impl Cue {
         // The word that means something, else the longest one.
         let hero = (0..n).filter(|_| set == Set::Hero && n > 1).filter(|i| self.words[*i].loud > 0).max_by_key(|i| self.words[*i].loud);
         if let Some(i) = hero {
-            let hero = self.words[i].wide.max(0.1);
-            let rest = [&self.words[..i], &self.words[i + 1..]];
+            // "Mi", "de": too small a word to stand below without the one it belongs to.
+            let on = i + 1 + usize::from(self.words[i].tie >= TORN && self.words.get(i + 1).is_some_and(|w| w.text.chars().count() < 4));
+            let hero = width(&self.words[i..on]).max(0.1);
+            let rest = [&self.words[..i], &self.words[on..]];
             let mut big = (w * 0.86 / hero).min(h * 0.6);
             let small = |big: f32, words: &[Word]| if words.is_empty() { 0.0 } else { (big * 0.45).min(w * 0.86 / width(words)) };
             let tall = (big + rest.iter().map(|r| small(big, r)).sum::<f32>()) * line;
@@ -621,7 +708,7 @@ impl Cue {
             // Small print must stay readable; a long hero with a long tail is no hero.
             if [a, b].iter().all(|s| *s == 0.0 || *s > (h * 0.11).max(9.0)) {
                 let right = (at + hero * big - width(rest[1]) * b).clamp(0.0, (w - edge / 2.0 - width(rest[1]) * b).max(0.0));
-                let rows = [(rest[0], a, at.min(w - edge / 2.0 - width(rest[0]) * a).max(0.0)), (&self.words[i..=i], big, at), (rest[1], b, right)];
+                let rows = [(rest[0], a, at.min(w - edge / 2.0 - width(rest[0]) * a).max(0.0)), (&self.words[i..on], big, at), (rest[1], b, right)];
                 return rows.into_iter().filter(|r| !r.0.is_empty()).collect();
             }
         }
@@ -648,6 +735,9 @@ impl Cue {
             // Big letters, but none much smaller than the rest.
             let small = rows.iter().map(|r| r.1).fold(f32::MAX, f32::min);
             let score = small + 0.3 * rows.iter().map(|r| r.1).sum::<f32>() / rows.len().max(1) as f32;
+            // And no row that ends in the middle of a thought, if there is another way.
+            let torn = (0..n.saturating_sub(1)).filter(|i| breaks >> i & 1 == 1).map(|i| 1.0 - 0.02 * self.words[i].tie.clamp(0.0, TORN) as f32);
+            let score = score * torn.product::<f32>();
             if score > most {
                 let last = rows.len().max(2) - 1;
                 // Short rows on the left would leave half the page empty: those climb down instead.
@@ -685,7 +775,36 @@ impl Cue {
 
     /// Seconds it takes to go; a slow one does not start before the last word is over.
     fn leave(&self, m: &Motion) -> f64 {
-        m.leave.min((self.end - self.words.last().map_or(0.0, |w| w.end)).max(0.18))
+        let most = if self.goes() { m.leave.max(0.4) } else { m.leave };
+        most.min(self.after().max(0.18))
+    }
+
+    /// Seconds between the last word and the next page.
+    fn after(&self) -> f64 {
+        self.end - self.words.last().map_or(0.0, |w| w.end)
+    }
+
+    /// Does it leave with an effect? Never while it is still sung.
+    fn goes(&self) -> bool {
+        self.plays && !self.joined && self.after() > 0.25
+    }
+
+    /// How much of its way home a word sung at `at` has done: all of it well before its time,
+    /// and where the lines follow close on each other it is there from the start.
+    fn landed(&self, at: f64, t: f64) -> f32 {
+        let time = (at - fx::AHEAD - self.from).min(fx::LONG);
+        if time < fx::SHORT { 1.0 } else { ((t - self.from) / time).clamp(0.0, 1.0) as f32 }
+    }
+
+    /// The effect that the page comes or goes with at this moment, and how much of it is there.
+    fn effect(&self, t: f64, gone: f32, m: &Motion) -> Option<(Fx, f32)> {
+        if gone > 0.0 {
+            return self.goes().then(|| (self.away.unwrap_or(Fx::come(m.kind, self.pick)), 1.0 - gone));
+        }
+        let fx = Some(self.meant.unwrap_or(Fx::come(m.kind, self.pick))).filter(|_| self.enter == Enter::Play)?;
+        // The last word has the most time.
+        let p = self.landed(self.words.last()?.at, t);
+        (p < 1.0).then_some((fx, p))
     }
 
     /// `by`: how far the whole page is pushed aside. `over`: how much of it the next one took.
@@ -693,6 +812,12 @@ impl Cue {
         let (w, h) = (c.w as f32, c.h as f32);
         let come = if m.grain { ease(self.come(t, m)) } else if matches!(self.enter, Enter::Left | Enter::Up) || self.enter == Enter::Cut && self.style != Style::Flood { 1.0 } else { ease(self.come(t, m)) };
         let gone = if self.joined { over } else { 1.0 - ease(((self.end - t) / self.leave(m)) as f32) };
+        let fx = self.effect(t, gone, m);
+        let come = match fx {
+            Some(_) => 1.0,
+            None if self.enter == Enter::Play => 1.0,
+            None => come,
+        };
         let papers = self.papers(look);
         let paper = papers[0];
         let ink = paper.map(|v| v * 0.1);
@@ -700,8 +825,14 @@ impl Cue {
         let slant = if self.style == Style::Flood { 0.5 } else { 0.0 };
         let cut = |k: f32| k * (w + h * slant + 2.0) - 1.0;
         let drop = if c.coarse { 0.0 } else { self.lean * m.lean * h.min(w * 0.6) };
-        c.grain = if m.grain { (gone, come) } else { (0.0, 1.0) };
-        c.clip = (slant, if m.grain || self.style == Style::Open { f32::MIN } else { cut(gone) }, if self.style == Style::Flood && !m.grain { cut(come) } else { f32::MAX });
+        c.grain = match fx {
+            Some((f, p)) if f.covers() && gone > 0.0 => (1.0 - p, 1.0),
+            Some(_) => (0.0, 1.0), // word by word, below
+            None if m.grain => (gone, come),
+            None => (0.0, 1.0),
+        };
+        c.order = fx.map(|(f, _)| (f, self.seed, f.heat(look)));
+        c.clip = (slant, if m.grain || self.style == Style::Open || fx.is_some_and(|f| f.0.covers()) { f32::MIN } else { cut(gone) }, if self.style == Style::Flood && !m.grain { cut(come) } else { f32::MAX });
         if self.style == Style::Flood {
             c.fill((0.0, 0.0), (w, h), paper, 1.0);
         }
@@ -725,10 +856,12 @@ impl Cue {
         let rows = self.plan(room, h - drop.abs() * room / w.max(1.0), self.set);
         let line = self.line();
         let tall = rows.iter().map(|r| r.1).sum::<f32>() * line;
-        let still = come >= 1.0 && gone <= 0.0 && by == (0.0, 0.0);
+        let still = come >= 1.0 && gone <= 0.0 && by == (0.0, 0.0) && fx.is_none();
         // Torn into bands that slide together, and apart again.
         let torn = match self.style {
-            _ if m.grain => 0.0,
+            // A bad tape loses its lines.
+            _ if fx.is_some_and(|f| f.0 == Fx::Vhs) => 0.25 * (1.0 - fx.map_or(1.0, |f| f.1)),
+            _ if m.grain || fx.is_some() => 0.0,
             Style::Flood => 0.0,
             Style::Strip => 1.0 - come,
             Style::Open => (1.0 - come).max(gone),
@@ -794,10 +927,24 @@ impl Cue {
         let sign = places.iter().fold((self.from.to_bits().rotate_left(32) ^ self.seed as u64, 0u64), |s, p| (s.0, s.1.wrapping_mul(3) + p.still.as_ref().map_or(0, |s| if s.sung { 2 } else { 1 })));
         let shade = look.shade();
         c.keep(sign, &places, self.style, shade);
-        let lit = Lit { style: self.style, ink, shade, torn, on: if self.style == Style::Strip && !m.grain { come } else { on }, m: *m };
+        let all = self.words.iter().map(|w| w.letters.len()).sum();
+        let mut lit = Lit { style: self.style, ink, shade, torn, on: if fx.is_some() { 1.0 } else if self.style == Style::Strip && !m.grain { come } else { on }, m: *m, fx: None };
         for p in places.iter().filter(|p| p.still.is_none()) {
+            if fx.is_some_and(|f| f.0.covers()) && gone <= 0.0 {
+                c.grain = (0.0, self.landed(p.word.at, t));
+            }
+            lit.fx = fx.filter(|f| !f.0.covers()).map(|(f, k)| {
+                let k = if gone > 0.0 { k } else { self.landed(p.word.at, t) };
+                let before = self.words.iter().take_while(|w| !std::ptr::eq(*w, p.word)).map(|w| w.letters.len()).sum();
+                (f, k, before, all)
+            });
             p.word.draw(c, p.at, p.cap, t, &lit, look, bass);
         }
+        c.grain = (0.0, 1.0);
+        if let Some((f, p)) = fx {
+            f.trimmings(c, p, self.seed, f.heat(look), look.second);
+        }
+        c.order = None;
         c.clip = (0.0, f32::MIN, f32::MAX);
         c.grain = (0.0, 1.0);
         c.tilt = 0.0;
@@ -861,6 +1008,9 @@ struct Lit {
     /// How much of the page is here, 0 to 1.
     on: f32,
     m: Motion,
+    /// An effect that moves the letters, how much of it is done, and the number of the word's
+    /// first letter among all on the page.
+    fx: Option<(Fx, f32, usize, usize)>,
 }
 
 /// A word, where its top left corner is and how tall it is.
@@ -1002,6 +1152,44 @@ impl Word {
             let color = if !open {
                 lit.ink
             } else if stay { blend(warm, WHITE, 0.25) } else { blend(WHITE, warm, live) };
+            if let Some((f, p, before, all)) = lit.fx.filter(|f| f.1 < 1.0) {
+                let half = (l.w as f32 * size / 2.0, cap * (ABOVE + 0.5));
+                let k = i as usize;
+                let twin = self.letters.get(k ^ 1).map_or(x + half.0, |o| corner.0 + o.1 * cap + o.0.w as f32 * size / 2.0);
+                let spot = fx::Spot { at: (x + half.0, y + half.1), cap, i: before + k, n: all, seed: noise(seed, k as u32), twin, page: (c.w as f32, c.h as f32) };
+                let q = f.pose(p, &spot, t as f32);
+                let hot = q.hue.map_or(f.heat(look), |h| {
+                    let all = [look.accent, look.second, PAPER, look.accent];
+                    let at = h.clamp(0.0, 0.999) * 3.0;
+                    blend(all[at as usize], all[at as usize + 1], at.fract())
+                });
+                let heat = if q.hue.is_some() { q.heat.max(0.8) } else { q.heat };
+                let sign = q.sign.map(|s| &SIGNS[s as usize % SIGNS.len()].0);
+                // No sign is wider than the letter it stands for.
+                let small = size * q.size * sign.map_or(1.0, |s| (l.w as f32 / s.w as f32).min(1.0));
+                let l = sign.unwrap_or(l);
+                let at = (spot.at.0 + q.by.0 - l.w as f32 * small / 2.0, spot.at.1 + q.by.1 - half.1 * small / size.max(1e-6));
+                // The voice goes with the letter.
+                let edge = if paint.edge > x { at.0 + (paint.edge - x) * q.size } else { f32::MIN };
+                // What only changes colour does it with its whole body: an outline is too thin for that.
+                let solid = matches!(f, Fx::Highlight | Fx::Shift) && heat > 0.3;
+                let hollow = hollow && !solid && sign.is_none() && cap * q.size >= HOLLOW;
+                let ghost = ghost * q.a * if hollow || sign.is_some() { 1.0 + 0.4 * heat } else { 0.8 };
+                let paint = Paint { a: a * q.a, ghost, hollow, from: blend(from, hot, heat), edge, holes: q.holes, ..paint };
+                let color = blend(color, hot, heat);
+                if q.split > 0.0 {
+                    let cut = l.h as f32 * 0.5;
+                    c.letter(l, (at.0 - q.split, at.1), small, color, Paint { bottom: cut, edge: edge - q.split, ..paint });
+                    c.letter(l, (at.0 + q.split, at.1), small, color, Paint { top: cut, edge: edge + q.split, ..paint });
+                } else if paint.a > 0.0 || paint.ghost > 0.0 {
+                    c.letter(l, at, small, color, paint);
+                }
+                if q.cursor {
+                    let x = at.0 + l.w as f32 * small;
+                    c.fill((x, at.1 + cap * ABOVE), (x + (cap * 0.12).max(1.0), at.1 + cap * (1.0 + ABOVE)), hot, 0.9);
+                }
+                continue;
+            }
             if lit.torn > 0.0 {
                 for band in 0..5u32 {
                     let row = |k: u32| l.h as f32 * k as f32 / 5.0;
@@ -1180,12 +1368,14 @@ struct Canvas {
     /// Which grains of what is painted are there: those that come after the first and before the
     /// second, 0 to 1. All of them: (0, 1).
     grain: (f32, f32),
+    /// The effect whose order the grains follow, its seed and the colour of its edge.
+    order: Option<(Fx, u32, Rgb)>,
     coarse: bool,
 }
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { w: 0, h: 0, back: vec![], px: vec![], used: vec![], kept: vec![], sign: (0, 0), dots: (false, vec![]), clip: (0.0, f32::MIN, f32::MAX), tilt: 0.0, rip: 0.0, grain: (0.0, 1.0), coarse: false }
+        Canvas { w: 0, h: 0, back: vec![], px: vec![], used: vec![], kept: vec![], sign: (0, 0), dots: (false, vec![]), clip: (0.0, f32::MIN, f32::MAX), tilt: 0.0, rip: 0.0, grain: (0.0, 1.0), order: None, coarse: false }
     }
 }
 
@@ -1241,16 +1431,30 @@ impl Canvas {
         }
     }
 
-    /// Grains come in no order, but those on the left a little earlier.
-    fn there(&self, x: i32, y: i32) -> bool {
-        let when = 0.65 * chance(x as u32, y as u32 ^ 0x2f0b) + 0.35 * x as f32 / self.w as f32;
-        when >= self.grain.0 && when < self.grain.1
+    /// Is the grain there, and how close is it to the edge of what is (1 is on it)? Without an
+    /// effect they come in no order, but those on the left a little earlier.
+    fn there(&self, x: i32, y: i32) -> Option<f32> {
+        let (gone, come) = self.grain;
+        let Some((fx, seed, _)) = self.order else {
+            let when = 0.65 * chance(x as u32, y as u32 ^ 0x2f0b) + 0.35 * x as f32 / self.w as f32;
+            return (when >= gone && when < come).then_some(0.0);
+        };
+        let when = fx.when(x as f32, y as f32, (self.w as f32, self.h as f32), seed);
+        let edge = if gone > 0.0 { when - gone } else { come - when };
+        (edge >= 0.0).then(|| (1.0 - edge / 0.09).max(0.0))
     }
 
     #[inline]
     fn mix(&mut self, x: i32, y: i32, c: Rgb, a: f32) {
         let cut = x as f32 + self.clip.0 * y as f32;
-        if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h && a > 0.004 && cut >= self.clip.1 && cut < self.clip.2 && (self.grain == (0.0, 1.0) || self.there(x, y)) {
+        if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h && a > 0.004 && cut >= self.clip.1 && cut < self.clip.2 {
+            let mut c = c;
+            if self.grain != (0.0, 1.0) {
+                let Some(edge) = self.there(x, y) else { return };
+                if let Some(o) = self.order.filter(|_| edge > 0.0) {
+                    c = blend(c, o.2, edge);
+                }
+            }
             let (x, y) = (x as usize, y as usize);
             self.cell(x / 2, y / 4);
             let p = &mut self.px[y * self.w + x];
@@ -1608,6 +1812,7 @@ impl Stage {
         let mut busy = false;
         if show > 0.0 {
             busy = true;
+            self.scene(s, show, about(cues));
             self.spin(s, show, cover);
         }
         let c = &mut self.canvas;
@@ -1637,7 +1842,7 @@ impl Stage {
             };
             let by = |k: f32| (push.0 * k, push.1 * k);
             if let Some(m) = cue.mood {
-                drift(c, m, s, ((t - cue.from) * 2.0).min((cue.end - t) * 4.0).clamp(0.0, 1.0) as f32, &self.look);
+                drift(c, m, s, bass, ((t - cue.from) * 2.0).min((cue.end - t) * 4.0).clamp(0.0, 1.0) as f32, &self.look);
             }
             // A page of one colour lies on top, whether it comes or goes.
             let on_top = last.is_some_and(|l| l.style == Style::Flood) && cue.style != Style::Flood;
@@ -1682,6 +1887,17 @@ impl Stage {
                 self.clouds[y * cols + x] = sum.map(|v| v / all * edge * power);
             }
         }
+    }
+
+    /// Something goes on behind the record: what suits the song, another every half a minute.
+    fn scene(&mut self, s: f32, show: f32, about: Option<Mood>) {
+        let Some(m) = about.or(match self.motion.kind {
+            Kind::Calm => Some(Mood::Stars),
+            Kind::Flow => None,
+            Kind::Dance => Some(Mood::Party),
+            Kind::Hard => Some(Mood::Embers),
+        }) else { return };
+        drift(&mut self.canvas, m, s, self.sound.bass(), 0.8 * show, &self.look);
     }
 
     /// The cover as a record, with rays as long as the music is loud.
@@ -1750,14 +1966,17 @@ impl Stage {
     }
 }
 
-fn drift(c: &mut Canvas, m: Mood, s: f32, a: f32, look: &Look) {
+fn drift(c: &mut Canvas, m: Mood, s: f32, bass: f32, a: f32, look: &Look) {
     const HEART: [&str; 6] = [".##.##.", "#######", "#######", ".#####.", "..###..", "...#..."];
     let (w, h) = (c.w as f32, c.h as f32);
     let many = (c.w * c.h) as f32;
     let count = match m {
         Mood::Hearts => many / 5200.0,
-        Mood::Sea => 0.0,
+        Mood::Sea | Mood::Grid => 0.0,
         Mood::Rays => 7.0,
+        Mood::Party => 5.0,
+        Mood::Hole => many / 480.0,
+        Mood::Code => w / 6.0,
         _ => many / 520.0,
     };
     for i in 0..count as u32 {
@@ -1776,7 +1995,7 @@ fn drift(c: &mut Canvas, m: Mood, s: f32, a: f32, look: &Look) {
                     }
                 }
             }
-            Mood::Rain => {
+            Mood::Rain | Mood::Storm => {
                 let y = ((r(2) + s * speed * 0.9) % 1.0) * (h + 12.0);
                 for k in 0..7 {
                     c.mix((r(3) * w * 1.1 - (y - k as f32) * 0.12) as i32, y as i32 - k, [170.0, 205.0, 255.0], a * 0.55 * (1.0 - k as f32 / 7.0));
@@ -1816,7 +2035,51 @@ fn drift(c: &mut Canvas, m: Mood, s: f32, a: f32, look: &Look) {
                     }
                 }
             }
-            Mood::Sea => {}
+            Mood::Party => {
+                // One shell after the other; the bass makes them bigger.
+                let turn = s * 0.5 + i as f32 * 0.2;
+                let (n, age) = (noise(i, turn as u32), turn.fract());
+                let at = (w * (0.08 + 0.84 * chance(n, 1)), h * (0.12 + 0.45 * chance(n, 2)));
+                let color = [look.accent, look.second, PAPER][n as usize % 3];
+                if age < 0.25 {
+                    fx::line(c, (at.0, h - (h - at.1) * age * 4.0), (at.0, h - (h - at.1) * age * 4.0 + 5.0), 0.4, color, a * 0.8);
+                } else {
+                    let k = (age - 0.25) / 0.75;
+                    fx::sparks(c, (at.0, at.1 + h * 0.1 * k * k), h * (0.2 + 0.08 * bass) * (1.0 - (1.0 - k).powi(3)), 20, n, color, a * (1.0 - k));
+                }
+            }
+            Mood::Hole => {
+                // Stars that the middle swallows, faster the nearer they are.
+                let k = (r(2) + s * speed * 0.06).fract();
+                let (far, turn) = ((1.0 - k * k) * 0.62, r(3) * 6.3 + 5.0 * k * k + s * 0.05);
+                let dust = blend(look.accent, WHITE, r(5));
+                let (sin, cos) = turn.sin_cos();
+                c.dot(w / 2.0 + cos * far * w, h * 0.42 + sin * far * w * 0.5, 0.5 + 0.6 * r(6), dust, a * (k * 5.0).min(1.0) * 0.95);
+            }
+            Mood::Code => {
+                let y = ((r(2) + s * speed * 0.16) % 1.0) * (h + 50.0);
+                let x = (i * 6 + 1) as i32;
+                fx::code(c, x as u32, y, 14, (i * 97) ^ (((s * 1.5 + r(4)) as u32) << 8), look.accent, a * 0.8);
+            }
+            Mood::Sea | Mood::Grid => {}
+        }
+    }
+    if m == Mood::Storm {
+        let turn = s * 0.4;
+        let n = noise(turn as u32, 3);
+        fx::bolt(c, w * (0.1 + 0.8 * chance(n, 1)), n, [170.0, 205.0, 255.0], a * (1.0 - turn.fract() * 6.0) * (0.6 + 0.4 * bass));
+    }
+    if m == Mood::Grid {
+        // A floor that comes closer, brighter with the bass.
+        let (top, a) = (h * 0.75, a * (0.45 + 0.5 * bass));
+        for i in 0..6 {
+            let k = (i as f32 + (s * 0.5).fract()) / 6.0;
+            let y = top + (h - top) * k * k;
+            fx::line(c, (0.0, y), (w, y), 0.3, look.accent, a * k);
+        }
+        for i in -9..=9 {
+            let x = i as f32 / 9.0;
+            fx::line(c, (w / 2.0 + x * w * 0.35, top), (w / 2.0 + x * w * 1.3, h), 0.3, look.second, a * 0.7);
         }
     }
     if m == Mood::Sea {
@@ -1850,7 +2113,7 @@ mod tests {
         let c = cues(&lyrics("tr", &[&[(10.0, "sen"), (10.4, "hiç"), (10.8, "böyle"), (11.2, "sevdin"), (11.8, "mi,"), (12.2, "sen"), (12.6, "hiç")], &[(16.0, "ışığı"), (16.6, "söndür")]]));
         let text: Vec<&str> = c.iter().flat_map(|c| &c.words).map(|w| w.text.as_str()).collect();
         assert_eq!(text.join(" "), "SEN HİÇ BÖYLE SEVDİN Mİ, SEN HİÇ IŞIĞI SÖNDÜR");
-        assert!(c.iter().all(|c| c.words.len() <= 5));
+        assert!(c.iter().all(|c| c.words.len() <= 6));
         // Words are on the page before they are sung, and pages never overlap.
         assert!(c.iter().all(|c| c.from < c.words[0].at));
         assert!(c.windows(2).all(|w| w[0].end <= w[1].from && w[0].words.last().unwrap().at < w[1].from));
@@ -1954,7 +2217,24 @@ mod tests {
         // A long breath parts them all the same.
         assert_eq!(pages(&[(0.0, 0.5, (3, false)), (4.0, 4.5, (3, false))], &[]), [0..1, 1..2]);
         // Words in brackets stay together.
-        assert_eq!(pages(&words("You, moonlight (you're the moonlight)"), &[false, false, true, true, false]), [0..2, 2..5]);
+        assert_eq!(pages(&words("You, moonlight (you're the moonlight)"), &[PLAIN, PLAIN, TORN, TORN, PLAIN]), [0..2, 2..5]);
+    }
+
+    #[test]
+    fn pages_end_where_a_thought_does() {
+        let cut = |lang: &str, text: &str| {
+            let words: Vec<(f64, &str)> = text.split(' ').enumerate().map(|(i, w)| (1.0 + i as f64 * 0.45, w)).collect();
+            cues(&lyrics(lang, &[&words])).iter().map(|c| c.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" | ")
+        };
+        for (lang, text, want) in [
+            ("tr", "sen gittin gideli bir gün bile gülmedim", "SEN GİTTİN GİDELİ | BİR GÜN BİLE GÜLMEDİM"),
+            ("tr", "seni çok sevdim ama sen beni hiç anlamadın", "SENİ ÇOK SEVDİM | AMA SEN BENİ HİÇ ANLAMADIN"),
+            ("tr", "gözlerinin rengi benim için bir deniz gibi", "GÖZLERİNİN RENGİ | BENİM İÇİN BİR DENİZ GİBİ"),
+            ("en", "I was dancing in the dark with you in my arms", "I WAS DANCING IN THE DARK | WITH YOU IN MY ARMS"),
+            ("en", "hello darkness my old friend", "HELLO DARKNESS | MY OLD FRIEND"),
+        ] {
+            assert_eq!(cut(lang, text), want);
+        }
     }
 
     #[test]
@@ -1978,6 +2258,237 @@ mod tests {
         let (mut s, mut b) = (Stage::default(), Buffer::empty(area));
         s.draw(&mut b, area, floods[1] + s.motion.come + 0.05, &c, None, None, "", false);
         assert!(s.canvas.back.iter().all(|p| light(p) > 120.0));
+    }
+
+    /// A page that comes with this effect, its first word half a second after the page.
+    fn page_with(fx: Fx, line: &str) -> Vec<Cue> {
+        let words: Vec<(f64, &str)> = line.split(' ').enumerate().map(|(i, w)| (1.0 + i as f64 * 0.4, w)).collect();
+        let mut c = cues(&lyrics("tr", &[&words]));
+        for c in &mut c {
+            (c.enter, c.meant, c.style, c.from, c.plays) = (Enter::Play, Some(fx), Style::Open, c.words[0].at - 0.6, true);
+        }
+        c
+    }
+
+    #[test]
+    fn every_effect_brings_every_letter_home() {
+        let page = (300.0, 120.0);
+        for fx in fx::ALL {
+            for i in 0..9 {
+                let spot = |seed| fx::Spot { at: (20.0 + 30.0 * i as f32, 60.0), cap: 30.0, i, n: 9, seed, twin: 50.0, page };
+                let q = fx.pose(1.0, &spot(noise(i as u32, 5)), 1.3);
+                assert!(q.by.0.abs() < 0.01 && q.by.1.abs() < 0.01 && (q.size - 1.0).abs() < 0.001 && q.a > 0.999 && q.sign.is_none() && q.holes < 0.001 && q.split < 0.001 && !q.cursor, "{fx:?} {i}: {:?} {} {}", q.by, q.size, q.a);
+            }
+            for i in 0..600 {
+                let k = fx.when((i * 7 % 300) as f32, (i % 120) as f32, page, 9);
+                assert!((0.0..1.0).contains(&k), "{fx:?}");
+            }
+        }
+        // Each has its occasion: a kind of song or something that is sung about.
+        let moods = [Mood::Rain, Mood::Embers, Mood::Rays, Mood::Sea, Mood::Storm, Mood::Party, Mood::Grid, Mood::Code, Mood::Hole];
+        let meant: Vec<Fx> = moods.into_iter().filter_map(|m| Fx::meant(Some(m), [].into_iter())).chain([Act::Break, Act::Rush, Act::Fall].into_iter().filter_map(|a| Fx::meant(None, [a].into_iter()))).collect();
+        let used = |fx: &Fx| meant.contains(fx) || fx::SAID.iter().any(|s| s.1 == *fx) || crate::feel::KINDS.iter().any(|k| (0..fx::PAIRS * 2).any(|i| Fx::come(*k, i) == *fx));
+        assert!(fx::ALL.iter().all(used));
+    }
+
+    #[test]
+    fn a_page_looks_the_same_whatever_it_came_with() {
+        let cover = RgbImage::from_pixel(8, 8, image::Rgb([90, 40, 160]));
+        let area = Rect::new(0, 0, 70, 18);
+        let draw = |fx, to: f64| {
+            let (c, mut s, mut b) = (page_with(fx, "never gonna stop"), Stage::default(), Buffer::empty(area));
+            (0..=((to - 0.3) * 30.0) as u32).for_each(|i| s.draw(&mut b, area, 0.3 + i as f64 / 30.0, &c, None, Some(&cover), "x", false));
+            (b, s)
+        };
+        let (want, _) = draw(Fx::Wipe, 1.3);
+        for fx in fx::ALL {
+            assert!(draw(fx, 1.3).0 == want, "{fx:?} leaves something behind");
+            // On its way it is something else, and nothing is out of range.
+            let (b, s) = draw(fx, 0.55);
+            assert!(b != want && s.canvas.px.iter().flatten().all(|v| v.is_finite() && *v >= -0.5 && *v <= 256.0), "{fx:?}");
+        }
+    }
+
+    #[test]
+    fn words_are_taken_as_they_are_meant() {
+        let one = |line: &str| {
+            let words: Vec<(f64, &str)> = line.split(' ').enumerate().map(|(i, w)| (1.0 + i as f64 * 0.4, w)).collect();
+            let c = cues(&lyrics("tr", &[&words]));
+            (c.iter().find_map(|c| c.mood), c.iter().find_map(|c| c.icon), c.iter().find_map(|c| c.meant))
+        };
+        for l in ["deli gibi sevmedim", "unutma beni", "sakın ağlama", "korkma sönmez", "o zaman gel", "her zaman böyle", "canım gülüm", "yerin altından", "yola döndüm", "sağ sol yok", "ateş değil bu", "please don't cry", "kırmızı gül", "bugün gel", "koşulsuz"] {
+            assert_eq!(one(l), (None, None, None), "{l}");
+        }
+        assert_eq!(one("yağmur yağar"), (Some(Mood::Rain), Some(Icon::Drop), Some(Fx::Rain)));
+        assert_eq!(one("yandım yine"), (Some(Mood::Embers), Some(Icon::Flame), Some(Fx::Burn)));
+        assert_eq!(one("ağladım durdum").0, Some(Mood::Rain));
+        assert_eq!(one("zaman geçti").1, Some(Icon::Clock));
+        assert_eq!(one("sana mektup").2, Some(Fx::Typewriter));
+        assert_eq!(one("kalbime aşkıma").0, Some(Mood::Hearts));
+    }
+
+    #[test]
+    fn a_song_keeps_to_its_own_effects() {
+        // Breaths between the lines, and nothing in them that could be drawn.
+        let all: Vec<Vec<(f64, &str)>> = (0..20).map(|i| ["bana", "anlat", ["biraz", "hemen", "yine", "öyle"][i % 4], ["geldim", "durdum", "sordum", "baktım", "kaldım"][i % 5]].iter().enumerate().map(|(k, w)| (i as f64 * 4.0 + 2.0 + k as f64 * 0.4, *w)).collect()).collect();
+        let c = cues(&lyrics("tr", &all.iter().map(|l| &l[..]).collect::<Vec<_>>()));
+        for kind in crate::feel::KINDS {
+            let mut used: Vec<Fx> = vec![];
+            c.iter().filter(|c| c.enter == Enter::Play).map(|c| c.meant.unwrap_or(Fx::come(kind, c.pick))).for_each(|f| if !used.contains(&f) { used.push(f) });
+            assert!((1..=2).contains(&used.len()), "{kind:?} {used:?}");
+        }
+        assert_eq!(about(&c), None);
+    }
+
+    /// What real songs come with, and because of which words:
+    /// KEEP=folder cargo test occasions -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn occasions() {
+        let (mut why, mut pages, mut own, mut behind) = (HashMap::<String, usize>::new(), 0, 0, HashMap::<String, usize>::new());
+        for f in std::fs::read_dir(std::env::var("KEEP").unwrap()).unwrap() {
+            let Ok(l) = serde_json::from_slice::<Lyrics>(&std::fs::read(f.unwrap().path()).unwrap()) else { continue };
+            let c = cues(&l);
+            *behind.entry(format!("{:?}", about(&c))).or_default() += 1;
+            for c in c {
+                pages += 1;
+                let text = c.words.iter().map(|w| w.text.to_lowercase()).collect::<Vec<_>>().join(" ");
+                match c.meant.filter(|_| c.enter == Enter::Play) {
+                    Some(f) => *why.entry(format!("{f:?}: {text}")).or_default() += 1,
+                    None => own += usize::from(c.enter == Enter::Play),
+                }
+            }
+        }
+        println!("{pages} pages, {own} with the song's own effect, {} because of a word; behind the record {behind:?}", why.values().sum::<usize>());
+        let mut why: Vec<_> = why.into_iter().collect();
+        why.sort();
+        why.iter().for_each(|(w, n)| println!("{n:3} {w}"));
+    }
+
+    /// No effect may make a word late: it is readable before the voice gets to it, however close
+    /// the lines follow on each other.
+    #[test]
+    fn effects_keep_time() {
+        let cover = RgbImage::from_pixel(8, 8, image::Rgb([90, 40, 160]));
+        let area = Rect::new(0, 0, 70, 18);
+        let words = [(1.0, "never"), (1.25, "gonna"), (1.5, "stop"), (1.8, "falling")];
+        let next = [(2.1, "never"), (2.3, "say"), (2.6, "goodbye")];
+        let c = cues(&lyrics("en", &[&words, &next]));
+        assert!(c.windows(2).all(|p| p[1].from - p[0].words.last().unwrap().end < 0.25 && !p[0].goes()));
+        assert_eq!(c[1].landed(c[1].words[0].at, c[1].from), 1.0);
+        for c in &c {
+            assert!(c.words.iter().all(|w| c.landed(w.at, (w.at - fx::AHEAD).max(c.from) + 1e-6) == 1.0));
+        }
+        // Not only on paper: nothing of an effect is left on the page by then.
+        for from in [0.94, 0.3] {
+            let draw = |enter, fx, t: f64| {
+                let mut c = cues(&lyrics("en", &[&words]));
+                c.truncate(1);
+                (c[0].enter, c[0].meant, c[0].style, c[0].from, c[0].mood) = (enter, fx, Style::Open, from, None);
+                let (mut s, mut b) = (Stage::default(), Buffer::empty(area));
+                s.draw(&mut b, area, t, &c, None, Some(&cover), "x", false);
+                b
+            };
+            let last = cues(&lyrics("en", &[&words]))[0].words.last().unwrap().at - fx::AHEAD + 0.01;
+            let want = draw(Enter::Cut, None, last.max(from + 0.1));
+            for fx in fx::ALL {
+                assert!(draw(Enter::Play, Some(fx), last.max(from + 0.1)) == want, "{fx:?} from {from}");
+            }
+        }
+    }
+
+    /// How many words of real songs come too late to be read, now and as it first was:
+    /// KEEP=folder cargo test late_words -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn late_words() {
+        let (mut all, mut now, mut first, mut pages, mut plays) = (0, 0, 0, 0, 0);
+        for f in std::fs::read_dir(std::env::var("KEEP").unwrap()).unwrap() {
+            let Ok(l) = serde_json::from_slice::<Lyrics>(&std::fs::read(f.unwrap().path()).unwrap()) else { continue };
+            for c in cues(&l) {
+                pages += 1;
+                let play = c.enter == Enter::Play;
+                plays += usize::from(play && c.landed(c.words.last().unwrap().at, c.from) < 1.0);
+                for w in &c.words {
+                    all += 1;
+                    let t = (w.at - 0.1).max(c.from);
+                    now += usize::from(play && c.landed(w.at, t) < 1.0);
+                    first += usize::from(play && (t - c.from) < (w.at - c.from).clamp(0.22, 0.8));
+                }
+            }
+        }
+        println!("{all} words, still on their way 0.1 s before they are sung: {now}, at first {first}; {plays} of {pages} pages come with an effect");
+    }
+
+    /// Look at the effects: cargo test effects -- --ignored, then see target/pictures/fx-*.png.
+    #[test]
+    #[ignore]
+    fn effects() {
+        let cover = RgbImage::from_fn(96, 96, |x, y| image::Rgb([200 - x as u8, 60 + y as u8, 90 + (x + y) as u8 / 2]));
+        let area = Rect::new(0, 0, 110, 26);
+        std::fs::create_dir_all("target/pictures").unwrap();
+        let (w, h) = (area.width as u32 * 2, area.height as u32 * 4);
+        let rgb = |c: Color| if let Color::Rgb(r, g, b) = c { image::Rgb([r, g, b]) } else { image::Rgb([0; 3]) };
+        let shot = |img: &mut RgbImage, b: &Buffer, left: u32, top: u32| {
+            for (x, y) in (0..w).flat_map(|x| (0..h).map(move |y| (x, y))) {
+                let cell = &b[((x / 2) as u16, (y / 4) as u16)];
+                let mask = OCTANTS.iter().position(|o| cell.symbol().starts_with(*o)).unwrap_or(0);
+                img.put_pixel(left + x, top + y, rgb(if mask >> (y % 4 * 2 + x % 2) & 1 == 1 { cell.fg } else { cell.bg }));
+            }
+        };
+        for (part, all) in fx::ALL.chunks(8).enumerate() {
+            let mut img = RgbImage::from_pixel(4 * (w + 4), 8 * (h + 4), image::Rgb([255; 3]));
+            for (row, fx) in all.iter().enumerate() {
+                for (col, at) in [0.08, 0.18, 0.3, 0.45].into_iter().enumerate() {
+                    let (c, mut s, mut b) = (page_with(*fx, "yolun sonu görünüyor"), Stage::default(), Buffer::empty(area));
+                    s.draw(&mut b, area, 0.4 + at, &c, None, Some(&cover), "x", false);
+                    shot(&mut img, &b, col as u32 * (w + 4), row as u32 * (h + 4));
+                }
+            }
+            img.save(format!("target/pictures/fx-{part}.png")).unwrap();
+        }
+        // What goes on behind the record.
+        let mut img = RgbImage::from_pixel(3 * (w + 4), 4 * (h + 4), image::Rgb([255; 3]));
+        for (row, kind) in crate::feel::KINDS.into_iter().enumerate() {
+            for part in 0..3 {
+                let (mut s, mut b) = (Stage::default(), Buffer::empty(area));
+                s.motion = crate::feel::Feel { kind, bpm: None }.motion();
+                (s.clock, s.last, s.flow) = (4.0 + 30.0 * part as f64, 4.0, 7.3);
+                (0..30).for_each(|i| s.draw(&mut b, area, 4.0 + i as f64 / 30.0, &[], Some([-20.0; BANDS]), Some(&cover), "x", false));
+                shot(&mut img, &b, part * (w + 4), row as u32 * (h + 4));
+            }
+        }
+        img.save("target/pictures/fx-scenes.png").unwrap();
+    }
+
+    /// Cost of the effects: cargo test --profile quick effect_speed -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn effect_speed() {
+        let area = Rect::new(0, 0, 169, 38);
+        let cover = RgbImage::from_fn(128, 128, |x, y| image::Rgb([x as u8, y as u8, 90]));
+        let run = |name: String, c: &[Cue], s: &mut Stage, from: f64, n: u32| {
+            let (mut old, mut new, mut cells, mut took, mut worst) = (Buffer::empty(area), Buffer::empty(area), 0, 0.0, 0f64);
+            for i in 0..n {
+                new.reset();
+                let at = std::time::Instant::now();
+                s.draw(&mut new, area, from + i as f64 / 30.0, c, Some([-20.0 - (i % 9) as f32; BANDS]), Some(&cover), "x", false);
+                let ms = at.elapsed().as_secs_f64() * 1000.0;
+                (took, worst) = (took + ms, worst.max(ms));
+                cells += old.diff(&new).len();
+                std::mem::swap(&mut old, &mut new);
+            }
+            println!("{name:22} {:.2} ms, worst {worst:.2} ms, {} cells", took / n as f64, cells / n as usize);
+        };
+        for fx in fx::ALL {
+            run(format!("{fx:?}"), &page_with(fx, "never gonna give you up"), &mut Stage::default(), 0.4, 24);
+        }
+        for kind in crate::feel::KINDS {
+            for part in 0..3 {
+                let mut s = Stage { clock: 4.0 + 30.0 * part as f64, last: 4.0, flow: 7.3, motion: crate::feel::Feel { kind, bpm: None }.motion(), ..Default::default() };
+                run(format!("record {kind:?} {part}"), &[], &mut s, 4.0, 60);
+            }
+        }
     }
 
     /// Time per picture: cargo test --profile quick speed -- --ignored --nocapture
@@ -2012,6 +2523,22 @@ mod tests {
             }
             let ms = |t: f64| t * 1000.0 / n as f64;
             println!("{name:12} draw {:.2} ms, diff {:.2} ms, write {:.2} ms, {} cells, {} KB", ms(draw), ms(diff), ms(write), cells / n, out.len() / n / 1024);
+        }
+    }
+
+    /// Where the lines of real songs are parted: KEEP=folder cargo test breaks -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn breaks() {
+        for f in std::fs::read_dir(std::env::var("KEEP").unwrap()).unwrap().flatten() {
+            let Ok(l) = serde_json::from_slice::<Lyrics>(&std::fs::read(f.path()).unwrap()) else { continue };
+            let c = cues(&l);
+            for l in l.lines.iter().filter(|l| l.at >= 0.0) {
+                let on: Vec<String> = c.iter().filter(|c| l.words.iter().any(|w| w.0 == c.words[0].at)).map(|c| c.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")).collect();
+                if on.len() > 1 {
+                    println!("{}", on.join(" | "));
+                }
+            }
         }
     }
 

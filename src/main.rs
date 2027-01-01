@@ -5,6 +5,7 @@ mod feel;
 mod icons;
 mod lyrics;
 mod net;
+mod phrase;
 mod screen;
 mod sound;
 mod stage;
