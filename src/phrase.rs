@@ -80,9 +80,36 @@ pub fn tie(a: &str, b: &str, turkish: bool) -> f64 {
     }
 }
 
+/// The same for Japanese in Latin letters: a particle closes what is before it.
+pub fn tie_romaji(a: &str, b: &str) -> f64 {
+    if a.ends_with([',', '.', '!', '?', '…', '”', ')', ']']) || b.starts_with(['(', '[', '“']) {
+        return GOOD;
+    }
+    let bare = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    let (a, b) = (bare(a), bare(b));
+    const AFTER: &str = "wa ga wo ni de to no mo e ka ne yo sa na ya zo ze kara made yori dake sae shika nado bakari kurai gurai demo tte nante datte kedo keredo noni node shi da datta desu deshita darou deshou janai nara you rashii mitai iru ita inai iku kuru kita shimau hoshii";
+    if is(&b, AFTER) || is(&a, "kono sono ano dono konna sonna anna donna") {
+        TORN
+    } else if is(&a, "no na") || a == b {
+        CLOSE
+    } else if is(&a, AFTER) {
+        PLAIN - 1.0
+    } else {
+        PLAIN
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_particle_closes_what_is_before_it() {
+        for (a, b) in [("yoru", "ni"), ("sono", "te"), ("tokete", "iku")] {
+            assert_eq!(tie_romaji(a, b), TORN, "{a} {b}");
+        }
+        assert!(tie_romaji("yoru", "kakeru") == PLAIN && tie_romaji("ni", "kakeru") < PLAIN && tie_romaji("kimi,", "no") == GOOD);
+    }
 
     #[test]
     fn words_that_belong_together_stay_together() {

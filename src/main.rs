@@ -6,6 +6,7 @@ mod icons;
 mod lyrics;
 mod net;
 mod phrase;
+mod romaji;
 mod screen;
 mod sound;
 mod stage;
@@ -47,6 +48,21 @@ fn speaks_turkish(chosen: Option<&str>) -> bool {
     chosen.map(String::from).or_else(system).is_some_and(|l| l.starts_with("tr"))
 }
 
+/// Lyrics as they come on the stage.
+pub struct Shown {
+    cues: Vec<stage::Cue>,
+    latin: Option<Lyrics>,
+    romaji: bool,
+}
+
+impl Shown {
+    /// Takes a moment: not for the main thread.
+    fn new(l: &Lyrics, romaji: bool) -> Shown {
+        let latin = if romaji { romaji::latin(l) } else { None };
+        Shown { cues: stage::cues(latin.as_ref().unwrap_or(l)), latin, romaji }
+    }
+}
+
 pub enum Msg {
     Term(Event),
     Sound(sound::Event),
@@ -58,7 +74,9 @@ pub enum Msg {
     Home(Result<Vec<Shelf>>, bool),
     /// The page with this id.
     Page(String, Result<Page>),
-    Lyrics(String, Lyrics, Vec<stage::Cue>),
+    Lyrics(String, Lyrics, Shown),
+    /// The same lyrics in other letters, if they are still the ones of this number.
+    Letters(u64, Shown),
     Cover((String, u32), Result<RgbImage>),
     LoggedIn(Result<()>),
     /// The listener asked for a session: the browser that has one, and whose it is.
@@ -181,6 +199,14 @@ pub struct App {
 
     pub lyrics: Lyrics,
     pub cues: Vec<stage::Cue>,
+    /// The lyrics in Latin letters, if they are Japanese and that is wanted.
+    pub latin: Option<Lyrics>,
+    pub japanese: bool,
+    /// The same lyrics in the letters that are not wanted now, once they were made.
+    other: Option<Shown>,
+    /// Goes up with every new `lyrics`; the other one says for which of them letters are on the way.
+    lyrics_no: u64,
+    writing: u64,
     /// Being timed by ear right now.
     pub timing: bool,
     pub stage: stage::Stage,
@@ -241,7 +267,7 @@ impl App {
             view: View::Home, q: vec![], pos: None, time: 0.0, dur: 0.0, paused: false, loading: false, counted: false, failures: 0, retried: None,
             resume: 0.0, dead: false, key: 0, upcoming: None, last_key: 0, songs: HashMap::new(), heard: Heard::default(), wave: Default::default(), home: vec![], pages: vec![], opening: None, home_at: (0, 0),
             query: String::new(), typing: false, results: vec![], searching: false, asked: String::new(), playlists: vec![], folder: 0, sel: 0,
-            lyrics: Lyrics::default(), cues: vec![], timing: false, stage: Default::default(), time_at: Instant::now(), hits: vec![], last_click: None, drag: None, scrub: None,
+            lyrics: Lyrics::default(), cues: vec![], latin: None, japanese: false, other: None, lyrics_no: 0, writing: 0, timing: false, stage: Default::default(), time_at: Instant::now(), hits: vec![], last_click: None, drag: None, scrub: None,
             top: 0, page: 1, home_top: 0, home_fit: (1, 1), covers: HashMap::new(), toast: None, unsaved: None, full: false, logged_in: false, connecting: false, synced: None, syncing: false, telling: false, fresh: vec![], octants: false, quit: false,
         })
     }
@@ -474,6 +500,8 @@ impl App {
         (self.resume, self.dead) = (0.0, false);
         self.lyrics = Lyrics::default();
         self.cues.clear();
+        (self.latin, self.other, self.japanese) = (None, None, false);
+        self.lyrics_no += 1;
         self.heard = Heard::default();
         if let Some(s) = self.songs.get(&t.id).cloned() {
             self.listen(&s);
@@ -578,13 +606,28 @@ impl App {
         if cfg!(test) {
             return; // tests stay off the network
         }
-        let (tx, dir) = (self.tx.clone(), self.dir.join("sozler"));
+        let (tx, dir, romaji) = (self.tx.clone(), self.dir.join("sozler"), self.st.romaji);
         std::thread::spawn(move || {
             lyrics::fetch(&t, &dir, |l| {
-                let cues = stage::cues(&l);
-                let _ = tx.send(Msg::Lyrics(t.id.clone(), l, cues));
+                let shown = Shown::new(&l, romaji);
+                let _ = tx.send(Msg::Lyrics(t.id.clone(), l, shown));
             });
         });
+    }
+
+    /// Puts these on the stage and keeps the ones that were there.
+    fn swap(&mut self, new: Shown) {
+        let romaji = !new.romaji;
+        self.other = Some(Shown { cues: std::mem::replace(&mut self.cues, new.cues), latin: std::mem::replace(&mut self.latin, new.latin), romaji });
+    }
+
+    /// The lyrics in the letters that are wanted now.
+    fn write_again(&mut self) {
+        if std::mem::replace(&mut self.writing, self.lyrics_no) == self.lyrics_no {
+            return;
+        }
+        let (l, romaji, no) = (self.lyrics.clone(), self.st.romaji, self.lyrics_no);
+        self.bg(move || Msg::Letters(no, Shown::new(&l, romaji)));
     }
 
     /// Have the words of the next song ready, timed by ear if need be, before it starts.
@@ -607,15 +650,15 @@ impl App {
         let Some(song) = self.songs.get(&t.id).cloned().filter(|_| self.lyrics.unheard() && !self.timing) else { return };
         self.timing = true;
         let (l, dir) = (self.lyrics.clone(), self.dir.join("sozler"));
-        let (heard, tx) = (Arc::downgrade(&self.heard), self.tx.clone());
+        let (heard, tx, romaji) = (Arc::downgrade(&self.heard), self.tx.clone(), self.st.romaji);
         self.bg(move || {
             // On a slow line the song takes a while: what was heard so far is shown meanwhile.
             let (mut fits, mut next, mut last) = (None, 20.0, Instant::now());
             let ear = sound::listen(&song, true, |ear| {
                 if ear.secs() > next && last.elapsed() > Duration::from_millis(1500) {
                     if let Some(l) = l.so_far(ear, &mut fits) {
-                        let cues = stage::cues(&l);
-                        let _ = tx.send(Msg::Lyrics(t.id.clone(), l, cues));
+                        let shown = Shown::new(&l, romaji);
+                        let _ = tx.send(Msg::Lyrics(t.id.clone(), l, shown));
                     }
                     (next, last) = (ear.secs() + 5.0, Instant::now());
                 }
@@ -629,8 +672,8 @@ impl App {
                 }
                 Err(_) => Lyrics { guess: l.guess || l.untimed(), checked: true, loans: vec![], ..l },
             };
-            let cues = stage::cues(&l);
-            Msg::Lyrics(t.id, l, cues)
+            let shown = Shown::new(&l, romaji);
+            Msg::Lyrics(t.id, l, shown)
         });
     }
 
@@ -1001,6 +1044,14 @@ impl App {
                 // From any other page it opens the lyrics.
                 self.show_record(self.view == View::Playing && !self.st.record);
             }
+            KeyCode::Char('r') if self.japanese => {
+                self.st.romaji = !self.st.romaji;
+                self.save();
+                match self.other.take() {
+                    Some(o) => self.swap(o),
+                    None => self.write_again(),
+                }
+            }
             KeyCode::Char('e') => self.next_feel(),
             KeyCode::Char('a') => self.enqueue(),
             KeyCode::Enter => self.enter(),
@@ -1215,11 +1266,25 @@ impl App {
                 }
                 Err(e) => self.say(format!("{}: {e}", tr("Açılamadı", "Could not open"))),
             },
-            Msg::Lyrics(id, l, cues) => {
+            Msg::Lyrics(id, l, shown) => {
                 if self.current().is_some_and(|t| t.id == id) {
-                    (self.lyrics, self.cues) = (l, cues);
+                    (self.japanese, self.lyrics) = (romaji::is_japanese(&l), l);
+                    self.lyrics_no += 1;
+                    // The key may have been pressed while these were on their way.
+                    let late = self.japanese && shown.romaji != self.st.romaji;
+                    (self.cues, self.latin, self.other) = (shown.cues, shown.latin, None);
+                    if late {
+                        self.write_again();
+                    }
                     self.timing &= self.lyrics.unheard();
                     self.time_lyrics();
+                }
+            }
+            Msg::Letters(no, shown) => {
+                if self.lyrics_no == no && shown.romaji == self.st.romaji {
+                    self.swap(shown);
+                } else if self.lyrics_no == no {
+                    self.other = Some(shown);
                 }
             }
             Msg::Cover(k, r) => _ = self.covers.insert(k, r.ok().map(Arc::new)),
@@ -1570,6 +1635,66 @@ mod tests {
         assert!(a.dead && a.paused && !a.loading && a.pos == Some(2));
         a.key(KeyCode::Char(' '), false);
         assert!(a.loading && !a.paused);
+        std::fs::remove_dir_all(&a.dir).unwrap();
+    }
+
+    #[test]
+    fn japanese_lyrics_can_be_had_in_latin_letters() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let (mut a, rx) = app("romaji");
+        let id = a.current().unwrap().id.clone();
+        let sung = |text: &str, at: f64| Lyrics { lines: vec![lyrics::Line { at, end: Some(at + 4.0), text: text.into(), words: if at < 0.0 { vec![] } else { vec![(at, text.into())] } }], checked: true, ..Default::default() };
+        let give = |a: &mut App, l: Lyrics| {
+            let shown = Shown::new(&l, a.st.romaji);
+            a.handle(Msg::Lyrics(id.clone(), l, shown));
+        };
+        let seen = |a: &mut App| {
+            let mut term = Terminal::new(TestBackend::new(200, 30)).unwrap();
+            term.draw(|f| ui::draw(f, a)).unwrap();
+            term.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>()
+        };
+        let wait = |a: &mut App| loop {
+            let m = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            if matches!(m, Msg::Letters(..)) {
+                a.handle(m);
+                break;
+            }
+        };
+        // No such thing for other songs: the key does nothing and is not offered.
+        give(&mut a, sung("senin gözlerin", 1.0));
+        a.key(KeyCode::Char('r'), false);
+        assert!(!a.st.romaji && a.latin.is_none() && !seen(&mut a).contains("romaji"));
+
+        give(&mut a, sung("二人だけの空が", 1.0));
+        assert!(a.latin.is_none() && seen(&mut a).contains("romaji"));
+        a.key(KeyCode::Char('r'), false);
+        wait(&mut a);
+        assert_eq!(a.latin.as_ref().unwrap().lines[0].text, "futari dake no sora ga");
+        assert_eq!(a.lyrics.lines[0].text, "二人だけの空が", "what is kept stays Japanese");
+        // Both are there now: no more waiting, however often it is pressed.
+        for _ in 0..5 {
+            a.key(KeyCode::Char('r'), false);
+            assert_eq!(a.latin.is_some(), a.st.romaji);
+        }
+        a.key(KeyCode::Char('r'), false);
+        // Pressed again before the letters are ready.
+        a.st.romaji = false;
+        give(&mut a, sung("二人だけの空が", 1.0));
+        a.key(KeyCode::Char('r'), false);
+        a.key(KeyCode::Char('r'), false);
+        wait(&mut a);
+        assert!(a.latin.is_none() && a.other.is_some());
+        a.key(KeyCode::Char('r'), false);
+        assert!(a.latin.is_some());
+        // The next song comes that way at once, and words without times can be read too.
+        a.view = View::Playing;
+        give(&mut a, sung("夜に駆けるように", -1.0));
+        assert!(a.latin.is_some() && seen(&mut a).contains("yoru ni kakeru"));
+        // Letters that were asked for before the lyrics changed come too late.
+        a.key(KeyCode::Char('r'), false);
+        give(&mut a, sung("senin gözlerin", 1.0));
+        wait(&mut a);
+        assert!(!a.japanese && a.latin.is_none() && !a.cues.is_empty());
         std::fs::remove_dir_all(&a.dir).unwrap();
     }
 

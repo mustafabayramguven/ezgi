@@ -260,7 +260,8 @@ fn playing(f: &mut Frame, a: &mut App, r: Rect) {
         f.render_widget(Paragraph::new(info), Rect::new(r.x, cover.bottom() + 1, size, 3).intersection(r));
         words = Rect::new(r.x + size + 4, r.y, r.width.saturating_sub(size + 4), r.height);
     }
-    let lines = a.lyrics.to_read().unwrap_or(&a.lyrics.lines);
+    let lyrics = a.latin.as_ref().unwrap_or(&a.lyrics);
+    let lines = lyrics.to_read().unwrap_or(&lyrics.lines);
     if lines.is_empty() {
         f.render_widget(Paragraph::new(tr("Söz bulunamadı.", "No lyrics found.")).fg(k.dim), words);
     } else {
@@ -432,8 +433,9 @@ fn player(f: &mut Frame, a: &mut App, r: Rect) {
         ink(f.buffer_mut(), Rect { x: inner.right().saturating_sub(total.len() as u16), width: total.len() as u16, ..inner }.intersection(inner), &total, edge, true);
     }
     let help = Rect::new(r.x + 1, r.y + 2, r.width.saturating_sub(2), 1).intersection(r);
-    let keys = [("⏎", tr("çal", "play"), KeyCode::Enter), ("b", tr("beğen", "like"), KeyCode::Char('b')), ("a", tr("sıraya ekle", "queue"), KeyCode::Char('a')), ("/", tr("ara", "search"), KeyCode::Char('/')), ("s", if a.view == View::Playing { tr("afiş/plak", "poster/record") } else { tr("sözler", "lyrics") }, KeyCode::Char('s')), ("e", tr("hava", "feel"), KeyCode::Char('e')), ("[", "", KeyCode::Char('[')), ("]", tr("söz kaydır", "shift lyrics"), KeyCode::Char(']')), (",", "", KeyCode::Char(',')), (".", tr("sar", "seek"), KeyCode::Char('.')), ("f", tr("tam ekran", "full"), KeyCode::Char('f')), ("m", tr("menü", "menu"), KeyCode::Char('m')), ("h", tr("gizle", "hide"), KeyCode::Char('h')), ("q", tr("çık", "quit"), KeyCode::Char('q'))];
-    let parts = keys.into_iter().flat_map(|(key, what, code)| [(key.fg(k.strip).bold(), Some(Hit::Key(code))), (if what.is_empty() { " ".into() } else { format!(" {what}   ").fg(k.dim) }, Some(Hit::Key(code)))]).collect();
+    let keys = [("⏎", tr("çal", "play"), KeyCode::Enter), ("b", tr("beğen", "like"), KeyCode::Char('b')), ("a", tr("sıraya ekle", "queue"), KeyCode::Char('a')), ("/", tr("ara", "search"), KeyCode::Char('/')), ("s", if a.view == View::Playing { tr("afiş/plak", "poster/record") } else { tr("sözler", "lyrics") }, KeyCode::Char('s')), ("e", tr("hava", "feel"), KeyCode::Char('e')), ("r", if a.st.romaji { tr("japonca", "japanese") } else { "romaji" }, KeyCode::Char('r')), ("[", "", KeyCode::Char('[')), ("]", tr("söz kaydır", "shift lyrics"), KeyCode::Char(']')), (",", "", KeyCode::Char(',')), (".", tr("sar", "seek"), KeyCode::Char('.')), ("f", tr("tam ekran", "full"), KeyCode::Char('f')), ("m", tr("menü", "menu"), KeyCode::Char('m')), ("h", tr("gizle", "hide"), KeyCode::Char('h')), ("q", tr("çık", "quit"), KeyCode::Char('q'))];
+    let keys = keys.into_iter().filter(|k| k.0 != "r" || a.japanese);
+    let parts = keys.flat_map(|(key, what, code)| [(key.fg(k.strip).bold(), Some(Hit::Key(code))), (if what.is_empty() { " ".into() } else { format!(" {what}   ").fg(k.dim) }, Some(Hit::Key(code)))]).collect();
     buttons(f, &mut hits, help, parts);
     a.hits.extend(hits);
 }

@@ -52,6 +52,8 @@ pub struct State {
     pub lang: Option<String>,
     /// The record instead of the lyrics.
     pub record: bool,
+    /// Japanese lyrics in Latin letters.
+    pub romaji: bool,
     pub hide_menu: bool,
     pub hide_keys: bool,
     /// Coarse or fine picture; None: whatever this terminal can draw.
@@ -64,7 +66,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { tracks: HashMap::new(), plays: vec![], liked: vec![], remote_likes: HashSet::new(), browser: None, account: None, volume: 80, lang: None, record: false, hide_menu: false, hide_keys: false, coarse: None, offsets: HashMap::new(), feels: HashMap::new() }
+        State { tracks: HashMap::new(), plays: vec![], liked: vec![], remote_likes: HashSet::new(), browser: None, account: None, volume: 80, lang: None, record: false, romaji: false, hide_menu: false, hide_keys: false, coarse: None, offsets: HashMap::new(), feels: HashMap::new() }
     }
 }
 

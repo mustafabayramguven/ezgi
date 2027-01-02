@@ -10,7 +10,7 @@ use crate::state::Track;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -47,6 +47,10 @@ pub struct Lyrics {
     /// name. To be shown only once the sound has proved them right.
     #[serde(skip)]
     pub loans: Vec<Lyrics>,
+    /// Words that `romaji` wrote in Latin letters; what they look like in other languages is no
+    /// more than chance.
+    #[serde(skip)]
+    pub read: HashSet<String>,
 }
 
 impl Lyrics {
@@ -498,7 +502,7 @@ fn below(about: &str) -> (Vec<Line>, bool) {
 }
 
 /// How much two words or lines without spaces are alike, 1 for the same.
-fn alike(a: &[char], b: &[char]) -> f64 {
+pub fn alike(a: &[char], b: &[char]) -> f64 {
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, x) in a.iter().enumerate() {
         let mut corner = row[0];

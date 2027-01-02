@@ -9,7 +9,7 @@ use crate::ear::BANDS;
 use crate::feel::{Kind, Motion};
 use crate::icons::{Icon, NAMES};
 use crate::lyrics::{Lyrics, no_spaces};
-use crate::phrase::{PLAIN, TORN, tie};
+use crate::phrase::{PLAIN, TORN, tie, tie_romaji};
 use ab_glyph::{Font, FontArc, FontRef, FontVec, PxScale, ScaleFont, VariableFont, point};
 use image::RgbImage;
 use ratatui::buffer::{Buffer, Cell};
@@ -463,7 +463,7 @@ pub fn cues(l: &Lyrics) -> Vec<Cue> {
         let mut open = 0;
         let ties: Vec<f64> = line.words.iter().enumerate().map(|(i, (_, w))| {
             open += w.matches('(').count() as i32 - w.matches(')').count() as i32;
-            let next = line.words.get(i + 1).map_or(PLAIN, |n| tie(w, &n.1, turkish));
+            let next = line.words.get(i + 1).map_or(PLAIN, |n| if l.read.contains(w) || l.read.contains(&n.1) { tie_romaji(w, &n.1) } else { tie(w, &n.1, turkish) });
             if open > 0 { next + TORN } else { next }
         }).collect();
         for page in pages(&line.words.iter().zip(&ends).map(|((at, w), end)| (*at, *end, long(w))).collect::<Vec<_>>(), &ties) {
@@ -471,7 +471,8 @@ pub fn cues(l: &Lyrics) -> Vec<Cue> {
             for i in page {
                 let (at, w) = &line.words[i];
                 let text = upper(w, turkish);
-                let denied = denied(&line.words, i);
+                // "yakusoku" is a promise, not the Turkish "yak", burn.
+                let denied = l.read.contains(w) || denied(&line.words, i);
                 let (act, mood) = if denied { (Act::Plain, None) } else { meaning(w) };
                 cue.mood = cue.mood.or(mood);
                 cue.icon = cue.icon.or_else(|| drawing(w).filter(|_| !denied));

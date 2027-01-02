@@ -49,7 +49,7 @@ jobs:
       - name: Packages
         run: |
           mkdir -p dist "ezgi-${{ matrix.arch }}"
-          cp "target/$TARGET/release/ezgi" README.md README.tr.md LICENSE font/OFL.txt paket/ezgi.desktop paket/ezgi.svg "ezgi-${{ matrix.arch }}/"
+          cp "target/$TARGET/release/ezgi" README.md README.tr.md LICENSE font/OFL.txt sozluk/IPADIC.txt paket/ezgi.desktop paket/ezgi.svg "ezgi-${{ matrix.arch }}/"
           tar czf "dist/ezgi-${{ matrix.arch }}.tar.gz" "ezgi-${{ matrix.arch }}"
           cargo deb --no-build --no-strip --target "$TARGET" -o "dist/ezgi-${{ matrix.arch }}.deb"
           cargo generate-rpm --target "$TARGET" -o "dist/ezgi-${{ matrix.arch }}.rpm"

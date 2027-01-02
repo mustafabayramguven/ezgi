@@ -14,3 +14,4 @@ contents:
   - { src: paket/ezgi.svg, dst: /usr/share/icons/hicolor/scalable/apps/ezgi.svg }
   - { src: LICENSE, dst: /usr/share/licenses/ezgi/LICENSE }
   - { src: font/OFL.txt, dst: /usr/share/licenses/ezgi/OFL.txt }
+  - { src: sozluk/IPADIC.txt, dst: /usr/share/licenses/ezgi/IPADIC.txt }
